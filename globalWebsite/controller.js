@@ -8,7 +8,7 @@ const Category = require("../modals/category");
 const Brand = require("../modals/brand");
 const Banner = require("../modals/banner");
 const Type = require("../modals/type");
-const { getGlobalDeliveryRule } = require("../utils/globalDelivery");
+const { getWebsiteGlobalSettings } = require("../utils/globalDelivery");
 const { getSettingsForGlobalDelivery } = require("../utils/globalDeliverySettings");
 
 const INQUIRY_TYPES = new Set(["general", "seller", "delivery"]);
@@ -91,7 +91,7 @@ exports.checkDelivery = async (req, res) => {
   if (!/^[1-9][0-9]{5}$/.test(pincode)) return res.status(400).json({ available: false, message: "Enter a valid six-digit PIN code." });
   try {
     const settings = await getSettingsForGlobalDelivery(SettingAdmin, pincode);
-    const rule = getGlobalDeliveryRule(settings, pincode);
+    const rule = getWebsiteGlobalSettings(settings, pincode);
     if (!rule) return res.json({ available: false, pincode, message: "Global delivery is not available for this PIN code yet." });
     const deliveryDays = formatDeliveryDays(rule.daysMin, rule.daysMax);
     const deliveryCharge = Number(rule.shippingCharge);

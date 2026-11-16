@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { SettingAdmin } = require("../modals/setting");
 const { checkDelivery, deliveryRules } = require("../globalWebsite/controller");
 
-test("website delivery endpoint returns configured defaults for an unlisted PIN", async () => {
+test("website delivery endpoint rejects an unlisted PIN even when defaults exist", async () => {
   const originalFindOne = SettingAdmin.findOne;
   const defaults = {
     shippingCharge: 12,
@@ -27,16 +27,9 @@ test("website delivery endpoint returns configured defaults for an unlisted PIN"
   try {
     await checkDelivery({ params: { pincode: "125037" } }, res);
     assert.deepEqual(selectedFilter, { "globalDeliveryRules.pincode": "125037" });
-    assert.equal(res.body.available, true);
+    assert.equal(res.body.available, false);
     assert.equal(res.body.pincode, "125037");
-    assert.equal(res.body.shippingCharge, 12);
-    assert.equal(res.body.deliveryCharge, 12);
-    assert.equal(res.body.daysMin, 6);
-    assert.equal(res.body.daysMax, 9);
-    assert.equal(res.body.deliveryDays, "6-9");
-    assert.equal(res.body.estimatedDeliveryText, "6-9 days");
-    assert.equal(res.body.codAllowed, true);
-    assert.equal(res.body.ruleSource, "default");
+    assert.match(res.body.message, /not available/i);
   } finally {
     SettingAdmin.findOne = originalFindOne;
   }

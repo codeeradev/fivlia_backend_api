@@ -85,6 +85,7 @@ const {
   computeGlobalShippingCharge,
   isGlobalCodAllowed,
   getGlobalDeliveryRule,
+  getWebsiteGlobalSettings,
 } = require("../utils/globalDelivery");
 const {
   getAppliedOfferContext,
@@ -318,7 +319,9 @@ exports.placeOrder = async (req, res) => {
       : await SettingAdmin.findOne();
 
     const globalDeliveryRule = isGlobalOrder
-      ? getGlobalDeliveryRule(chargesData, address.pincode)
+      ? req.isWebsiteGlobalOrder
+        ? getWebsiteGlobalSettings(chargesData, address.pincode)
+        : getGlobalDeliveryRule(chargesData, address.pincode)
       : null;
 
     if (isGlobalOrder) {

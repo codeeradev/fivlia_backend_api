@@ -22,6 +22,7 @@ const {
   formatGlobalDeliveryText,
   isGlobalCodAllowed,
   getGlobalDeliveryRule,
+  getWebsiteGlobalSettings,
 } = require("../utils/globalDelivery");
 const { getSettingsForGlobalDelivery } = require("../utils/globalDeliverySettings");
 const {
@@ -189,7 +190,14 @@ exports.addCart = async (req, res) => {
         deliveryPincode,
       );
       if (req.isWebsiteGlobalCart) {
-        paymentOption = getGlobalDeliveryRule(globalCodSetting, deliveryPincode)?.codAllowed === true;
+        const websiteRule = getWebsiteGlobalSettings(globalCodSetting, deliveryPincode);
+        if (!websiteRule) {
+          return res.status(400).json({
+            errorType: "global_delivery_unavailable",
+            message: "Delivery is not available for this PIN code.",
+          });
+        }
+        paymentOption = websiteRule.codAllowed === true;
       } else {
         paymentOption = isGlobalCodAllowed(globalCodSetting, deliveryPincode);
       }
@@ -443,7 +451,9 @@ exports.getCart = async (req, res) => {
       : await SettingAdmin.findOne().lean();
 
     const globalDeliveryRule = isGlobalStore
-      ? getGlobalDeliveryRule(settings, deliveryPincode)
+      ? req.isWebsiteGlobalCart
+        ? getWebsiteGlobalSettings(settings, deliveryPincode)
+        : getGlobalDeliveryRule(settings, deliveryPincode)
       : null;
 
     if (isGlobalStore && !globalDeliveryRule) {

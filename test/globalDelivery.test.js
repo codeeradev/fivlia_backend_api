@@ -52,7 +52,7 @@ test("unconfigured/missing PIN codes never fall back to legacy charges or COD", 
     );
   }
 });
-test("website uses exact PIN rules first and admin defaults for other valid PINs", () => {
+test("website only uses exact PIN rules while other callers can use defaults", () => {
   const withDefaults = {
     ...settings,
     globalDeliveryDefaults: {
@@ -70,20 +70,16 @@ test("website uses exact PIN rules first and admin defaults for other valid PINs
     "110001",
     getWebsiteGlobalSettings(withDefaults, "110001"),
   ), 50);
-  assert.deepEqual(getWebsiteGlobalSettings(withDefaults, "560001"), {
-    ...withDefaults.globalDeliveryDefaults,
-    pincode: "560001",
-    source: "default",
-  });
+  assert.equal(getWebsiteGlobalSettings(withDefaults, "560001"), null);
   assert.equal(getWebsiteGlobalSettings(withDefaults, "011001"), null);
-  const defaultRule = getWebsiteGlobalSettings(withDefaults, "560001");
+  const defaultRule = getGlobalDeliveryRule(withDefaults, "560001");
   assert.equal(computeGlobalShippingCharge(100, withDefaults, "560001", defaultRule), 30);
   assert.equal(isGlobalCodAllowed(withDefaults, "560001", defaultRule), true);
-  const entry = buildWebsiteGlobalEstimateEntry({ _id: "s", storeName: "Global" }, withDefaults, "560001");
-  assert.equal(entry.duration, "5-8 days");
-  assert.equal(entry.estimatedDeliveryText, "5-8 days");
-  assert.equal(entry.deliveryCharge, 30);
-  assert.equal(entry.raw.deliveryRuleSource, "default");
+  assert.equal(buildWebsiteGlobalEstimateEntry({ _id: "s" }, withDefaults, "560001"), null);
+  const entry = buildWebsiteGlobalEstimateEntry({ _id: "s" }, withDefaults, "110001");
+  assert.equal(entry.duration, "2-4 days");
+  assert.equal(entry.deliveryCharge, 50);
+  assert.equal(entry.raw.deliveryRuleSource, "pincode");
 });
 test("all global delivery callers use PIN rules first, then the admin defaults", () => {
   const withDefaults = {

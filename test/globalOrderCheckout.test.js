@@ -123,11 +123,11 @@ test("online payment for a supported PIN passes delivery validation", async () =
   assert.equal(cartRead, true);
   assert.match(res.body.message, /Cart item.*not found/);
 });
-test("website global checkout uses admin defaults for a valid unlisted PIN", async () => {
+test("website global checkout rejects a valid unlisted PIN even with defaults", async () => {
   const { res, cartRead } = await checkout("400001", false, true);
-  assert.equal(cartRead, true);
-  assert.match(res.body.message, /Cart item.*not found/);
-  assert.notEqual(res.body.errorType, "global_delivery_unavailable");
+  assert.equal(res.code, 400);
+  assert.equal(res.body.errorType, "global_delivery_unavailable");
+  assert.equal(cartRead, false);
 });
 test("website global checkout applies global PIN validation even if store scope is stale", async () => {
   const { res, cartRead } = await checkout("400001", false, true, false, "city");
@@ -141,9 +141,14 @@ test("app global checkout uses admin defaults for an unlisted valid PIN", async 
   assert.match(res.body.message, /Cart item.*not found/);
   assert.notEqual(res.body.errorType, "global_delivery_unavailable");
 });
-test("website fallback COD setting is enforced for an unlisted PIN", async () => {
+test("website COD checkout rejects an unlisted PIN before checking COD", async () => {
   const { res, cartRead } = await checkout("400001", true, true);
   assert.equal(res.code, 400);
-  assert.match(res.body.message, /Cash on delivery/);
+  assert.equal(res.body.errorType, "global_delivery_unavailable");
   assert.equal(cartRead, false);
+});
+test("website global checkout accepts an explicitly configured PIN", async () => {
+  const { res, cartRead } = await checkout("110001", false, true);
+  assert.equal(cartRead, true);
+  assert.match(res.body.message, /Cart item.*not found/);
 });

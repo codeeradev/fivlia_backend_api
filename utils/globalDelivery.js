@@ -23,8 +23,11 @@ const getGlobalDeliveryRule = (settings = {}, pincode) => {
   if (!defaults) return null;
   return { ...defaults, pincode: pin, source: "default" };
 };
-// Backward-compatible name used by website endpoints.
-const getWebsiteGlobalSettings = getGlobalDeliveryRule;
+// The website only serves PIN codes explicitly configured by the admin.
+const getWebsiteGlobalSettings = (settings = {}, pincode) => {
+  const rule = getGlobalDeliveryRule(settings, pincode);
+  return rule?.source === "pincode" ? rule : null;
+};
 const isGlobalCodAllowed = (settings, pincode, ruleOverride) =>
   (ruleOverride === undefined ? getGlobalDeliveryRule(settings, pincode) : ruleOverride)
     ?.codAllowed === true;
@@ -61,7 +64,7 @@ const buildGlobalEstimateEntry = (store, settings, pincode) => {
   };
 };
 const buildWebsiteGlobalEstimateEntry = (store, settings, pincode) => {
-  const rule = getGlobalDeliveryRule(settings, pincode);
+  const rule = getWebsiteGlobalSettings(settings, pincode);
   if (!rule) return null;
   const estimatedDeliveryText = formatGlobalDeliveryText(settings, pincode, rule);
   return {
