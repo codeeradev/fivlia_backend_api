@@ -1065,6 +1065,16 @@ exports.getBrand = async (req, res) => {
     const { id, page = 1, limit, admin } = req.query;
     const skip = (page - 1) * limit;
 
+    // The Admin brands table needs the complete catalog, independent of
+    // delivery location, product category, or store scope.
+    if (!id && admin === "true") {
+      const allBrands = await brand.find({}).sort({ createdAt: -1 }).lean();
+      const featuredBrands = allBrands.filter(
+        (item) => item.featured === true || item.featured === "true",
+      );
+      return res.json({ featuredBrands, allBrands });
+    }
+
     // Determine store scope (local vs global) - cached. For a single brand,
     // run the brand lookup in parallel instead of one after the other.
     const [storeScope, singleBrand] = await Promise.all([

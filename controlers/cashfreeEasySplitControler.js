@@ -1,7 +1,7 @@
 const crypto = require("crypto");
 const mongoose = require("mongoose");
 const Store = require("../modals/store");
-const { Order } = require("../modals/order");
+const { Order, TempOrder } = require("../modals/order");
 const { SettingAdmin } = require("../modals/setting");
 const CashfreeRefund = require("../modals/cashfreeRefund");
 const CashfreeTransfer = require("../modals/cashfreeTransfer");
@@ -39,7 +39,14 @@ const requireEasySplit = (settings) => {
 const safeMessage = (error) => {
   const status = Number(error?.response?.status);
   const message = String(error?.response?.data?.message || "");
-  if (status >= 400 && status < 500 && message.length <= 200) return message;
+  if (status >= 400 && status < 500 && message && message.length <= 200) return message;
+  const localMessage = String(error?.message || "");
+  if ([
+    "Cashfree is not enabled in payment settings.",
+    "Cashfree Easy Split is disabled in settings.",
+  ].includes(localMessage) || /^Cashfree (test|live) credentials are not configured$/.test(localMessage)) {
+    return localMessage;
+  }
   return "Cashfree request failed. Check Cashfree configuration and merchant account access.";
 };
 
@@ -247,7 +254,12 @@ exports.registerCashfreeVendor = async (req, res) => {
       message: "Cashfree vendor registration submitted. Vendor activation is controlled by Cashfree verification.",
     });
   } catch (error) {
-    console.error("Cashfree vendor registration failed:", safeMessage(error));
+    console.error("Cashfree vendor registration failed:", {
+      message: safeMessage(error),
+      providerStatus: error?.response?.status || null,
+      providerCode: String(error?.response?.data?.code || "").slice(0, 80) || null,
+      transportCode: String(error?.code || "").slice(0, 80) || null,
+    });
     return res.status(error.statusCode || 400).json({ status: false, message: safeMessage(error) });
   }
 };
