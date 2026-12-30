@@ -8,7 +8,7 @@ const Store = require("../modals/store");
 const haversine = require("haversine-distance");
 const mongoose = require("mongoose");
 const {
-  hasZoneToGlobalCartConflict,
+  getCartLocationConflict,
   isCartClearConfirmed,
   cartWarningBody,
 } = require("../utils/cartAddressWarning");
@@ -326,17 +326,18 @@ exports.updateLocation = async (req, res) => {
         .json({ message: "Location updated successfully!" });
     }
 
-    // cart from a local store + location outside every zone: ask first,
-    // change nothing until the app re-sends with confirmCartClear=true
-    const cartConflict = await hasZoneToGlobalCartConflict(
+    // If the cart's store scope will not match the destination, ask first;
+    // change nothing until the app re-sends with confirmCartClear=true.
+    const cartConflict = await getCartLocationConflict(
       id,
       latitude,
       longitude,
     );
     if (cartConflict && !isCartClearConfirmed(req)) {
+      const warning = cartWarningBody(cartConflict.type);
       return res.status(200).json({
-        message: cartWarningBody().message,
-        cartWarning: cartWarningBody(),
+        message: warning.message,
+        cartWarning: warning,
       });
     }
 
@@ -600,18 +601,19 @@ exports.addAddress = async (req, res) => {
       });
     }
 
-    // cart from a local store + address outside every zone: ask the user first.
+    // If the cart's store scope will not match this address, ask first.
     // Nothing is saved until the app re-sends with confirmCartClear=true.
-    const cartConflict = await hasZoneToGlobalCartConflict(
+    const cartConflict = await getCartLocationConflict(
       user._id,
       latitude,
       longitude,
     );
     if (cartConflict && !isCartClearConfirmed(req)) {
+      const warning = cartWarningBody(cartConflict.type);
       return res.status(200).json({
         status: false,
-        message: cartWarningBody().message,
-        cartWarning: cartWarningBody(),
+        message: warning.message,
+        cartWarning: warning,
       });
     }
 
@@ -786,26 +788,27 @@ exports.setDefault = async (req, res) => {
     const { id: userId } = req.user; // Get user ID from auth middleware
     const { addressId } = req.body;
 
-    // cart from a local store + selected address outside every zone: ask first,
-    // change nothing until the app re-sends with confirmCartClear=true
-    let cartConflict = false;
+    // If the cart's store scope will not match the selected address, ask first;
+    // change nothing until the app re-sends with confirmCartClear=true.
+    let cartConflict = null;
     try {
       const target = await Address.findById(addressId).lean();
       if (target) {
-        cartConflict = await hasZoneToGlobalCartConflict(
+        cartConflict = await getCartLocationConflict(
           userId,
           target.latitude,
           target.longitude,
         );
       }
     } catch (e) {
-      cartConflict = false;
+      cartConflict = null;
     }
     if (cartConflict && !isCartClearConfirmed(req)) {
+      const warning = cartWarningBody(cartConflict.type);
       return res.status(200).json({
         status: false,
-        message: cartWarningBody().message,
-        cartWarning: cartWarningBody(),
+        message: warning.message,
+        cartWarning: warning,
       });
     }
 
@@ -845,8 +848,8 @@ exports.setDefault = async (req, res) => {
 };
 
 // Called by the app when the user taps OK on the cart warning popup.
-// Re-checks the conflict against the user's current location before emptying the
-// cart, so it can never wipe a cart that is still valid.
+// Re-checks either direction before emptying the cart, so it cannot wipe a
+// cart that is valid for the user's current location.
 exports.clearCartOnAddressChange = async (req, res) => {
   try {
     const { id: userId } = req.user;
@@ -855,7 +858,7 @@ exports.clearCartOnAddressChange = async (req, res) => {
       return res.status(404).json({ status: false, message: "User not found" });
     }
 
-    const conflict = await hasZoneToGlobalCartConflict(
+    const conflict = await getCartLocationConflict(
       userId,
       user.location?.latitude,
       user.location?.longitude,
@@ -872,6 +875,7 @@ exports.clearCartOnAddressChange = async (req, res) => {
     return res.status(200).json({
       status: true,
       cleared: true,
+      type: conflict.type,
       message: "Cart cleared",
     });
   } catch (error) {

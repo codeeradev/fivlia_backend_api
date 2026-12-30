@@ -6,6 +6,20 @@ const { isWithinZone, getZoneWindowConfig } = require("../config/google");
 const CART_ADDRESS_WARNING_MESSAGE =
   "Your cart has items from a local store that does not deliver to this address. " +
   "Continuing will empty your cart.";
+const GLOBAL_TO_LOCAL_CART_WARNING_MESSAGE =
+  "Your cart has items from a global store. Changing to a local delivery area will empty your cart.";
+
+const getCartLocationConflictType = (serviceScope, isInsideActiveZone) => {
+  const isGlobalStore = serviceScope === "global";
+  if (isGlobalStore && isInsideActiveZone) return "global_to_zone";
+  if (!isGlobalStore && !isInsideActiveZone) return "zone_to_global";
+  return null;
+};
+
+const getCartWarningMessage = (type) =>
+  type === "global_to_zone"
+    ? GLOBAL_TO_LOCAL_CART_WARNING_MESSAGE
+    : CART_ADDRESS_WARNING_MESSAGE;
 
 const toCoord = (value) => {
   if (value === undefined || value === null || value === "") return null;
@@ -27,39 +41,49 @@ const isInsideAnyActiveZone = async (lat, lng) => {
   );
 };
 
-// Conflict = user has items from a LOCAL (zone) store in the cart and the
-// location is now outside every active zone (global-only area).
-// Reverse case (global cart -> zone) is intentionally not handled.
-// Never throws: on any problem returns false so the calling API is unaffected.
-const hasZoneToGlobalCartConflict = async (userId, latitude, longitude) => {
+// A cart is incompatible when its store scope and the destination's delivery
+// scope differ: local cart outside all active zones, or global cart inside one.
+// Never throws: on any problem returns null so the calling API is unaffected.
+const getCartLocationConflict = async (userId, latitude, longitude) => {
   try {
     const lat = toCoord(latitude);
     const lng = toCoord(longitude);
-    if (!userId || lat === null || lng === null) return false;
+    if (!userId || lat === null || lng === null) return null;
 
     const cartItem = await Cart.findOne({ userId }).select("storeId").lean();
-    if (!cartItem?.storeId) return false; // empty cart -> nothing to warn
+    if (!cartItem?.storeId) return null; // empty cart -> nothing to warn
 
     const store = await Store.findById(cartItem.storeId)
       .select("serviceScope")
       .lean();
-    if (!store || store.serviceScope === "global") return false; // global cart is fine
+    if (!store) return null;
 
-    return !(await isInsideAnyActiveZone(lat, lng));
+    const isInsideActiveZone = await isInsideAnyActiveZone(lat, lng);
+    const type = getCartLocationConflictType(
+      store.serviceScope,
+      isInsideActiveZone,
+    );
+    return type ? { type, message: getCartWarningMessage(type) } : null;
   } catch (err) {
-    console.error("hasZoneToGlobalCartConflict error:", err.message);
-    return false;
+    console.error("getCartLocationConflict error:", err.message);
+    return null;
   }
+};
+
+// Keep the old exported helper for any existing internal or external callers.
+const hasZoneToGlobalCartConflict = async (userId, latitude, longitude) => {
+  const conflict = await getCartLocationConflict(userId, latitude, longitude);
+  return conflict?.type === "zone_to_global";
 };
 
 // Object added to the address API responses. No product info, only a warning.
 const buildCartWarning = async (userId, latitude, longitude) => {
-  const show = await hasZoneToGlobalCartConflict(userId, latitude, longitude);
-  return show
+  const conflict = await getCartLocationConflict(userId, latitude, longitude);
+  return conflict
     ? {
         show: true,
-        type: "zone_to_global",
-        message: CART_ADDRESS_WARNING_MESSAGE,
+        type: conflict.type,
+        message: conflict.message,
         clearCartApi: "/clearCartOnAddressChange",
       }
     : { show: false };
@@ -71,16 +95,18 @@ const isCartClearConfirmed = (req) => {
   return v === true || v === "true";
 };
 
-const cartWarningBody = () => ({
+const cartWarningBody = (type = "zone_to_global") => ({
   show: true,
-  type: "zone_to_global",
-  message: CART_ADDRESS_WARNING_MESSAGE,
+  type,
+  message: getCartWarningMessage(type),
 });
 
 module.exports = {
   isCartClearConfirmed,
   cartWarningBody,
   hasZoneToGlobalCartConflict,
+  getCartLocationConflict,
+  getCartLocationConflictType,
   buildCartWarning,
   CART_ADDRESS_WARNING_MESSAGE,
 };
