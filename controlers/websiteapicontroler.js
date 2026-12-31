@@ -1600,12 +1600,7 @@ exports.editPage = async (req, res) => {
 exports.getPage = async (req, res) => {
   try {
     const { id } = req.query;
-
-    if (id) {
-      getPage = await page.findById(id);
-    } else {
-      getPage = await page.find();
-    }
+    const getPage = id ? await page.findById(id) : await page.find();
 
     return res.status(200).json({ message: "Pages", getPage });
   } catch (error) {
@@ -2487,7 +2482,7 @@ exports.updateCharityContent = async (req, res) => {
     }
 
     if (req.files?.MultipleImage) {
-      data.gallery = req.files.MultipleImage.map((file) => `/${file.key}`);
+      updates.gallery = req.files.MultipleImage.map((file) => `/${file.key}`);
     }
 
     const updated = await CharityContent.findByIdAndUpdate(

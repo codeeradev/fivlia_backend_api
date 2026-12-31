@@ -2309,7 +2309,7 @@ exports.updateProduct = async (req, res) => {
 
     let finalFilterArray = [];
     if (req.body.filter) {
-      parsedFilter = [];
+      let parsedFilter = [];
 
       if (typeof req.body.filter === "string") {
         try {

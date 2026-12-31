@@ -83,6 +83,39 @@ test("product APIs preserve explicitly saved 10-day policies", () => {
   });
 });
 
+test("new global orders use the product policy, including the No Return default", () => {
+  const deliveredAt = new Date("2026-12-20T10:00:00.000Z");
+  for (const [savedPolicy, expectedPolicy, expectedWindowDays] of [
+    [undefined, RETURN_POLICY.NO_RETURN, 0],
+    [{ title: RETURN_POLICY.THREE_DAY_RETURN }, RETURN_POLICY.THREE_DAY_RETURN, 3],
+  ]) {
+    const item = {
+      productId: "product-a",
+      varientId: "variant-a",
+      quantity: 1,
+      returnProduct: resolveProductReturnPolicyForProduct({
+        _id: "685123456789abcdef012345",
+        returnProduct: savedPolicy,
+      }),
+    };
+    const order = {
+      serviceScope: "global",
+      orderStatus: "Delivered",
+      orderDeliveredTime: deliveredAt,
+      items: [item],
+    };
+    const eligibility = getReturnItemEligibility(
+      order,
+      item,
+      new Date("2026-12-21T10:00:00.000Z"),
+    );
+    assert.equal(item.returnProduct.title, expectedPolicy);
+    assert.equal(eligibility.policy, expectedPolicy);
+    assert.equal(eligibility.windowDays, expectedWindowDays);
+    assert.equal(eligibility.canRequestReturn, expectedWindowDays > 0);
+  }
+});
+
 test("3-day and 10-day policies are checked from delivery time for local orders", () => {
   const deliveredOrder = {
     serviceScope: "city",

@@ -38,7 +38,7 @@ exports.update = async (req, res) => {
 
     let updateData = {};
 
-    if (name) updateData.name = nameJ;
+    if (name) updateData.name = name;
     if (description) updateData.description = description;
     if (subcat) updateData.subcat = JSON.parse(subcat);
 
