@@ -2297,7 +2297,7 @@ exports.forwebGetSingleProduct = async (req, res) => {
 
     // ✅ Step 3: Find product (by ID or slug)
 
-    product = await Products.findOne({ slug: slug }).lean();
+    const product = await Products.findOne({ slug: slug }).lean();
 
     if (!product) {
       return res.status(404).json({ message: "Product not found" });
