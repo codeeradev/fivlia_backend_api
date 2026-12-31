@@ -49,7 +49,40 @@ const {
 } = require("../utils/storeOffer");
 
 const { resolveSellerDeliveryPricing } = require("../utils/sellerDelivery");
-const { withReturnPolicy } = require("../utils/returnPolicy");
+const {
+  resolveProductReturnPolicyForProduct,
+  withReturnPolicy,
+} = require("../utils/returnPolicy");
+
+const attachReturnPoliciesToCartItems = async (cartItems = []) => {
+  const plainItems = cartItems.map((item) =>
+    typeof item?.toObject === "function" ? item.toObject() : item,
+  );
+  const productIds = [
+    ...new Set(
+      plainItems
+        .map((item) => item?.productId?.toString())
+        .filter((id) => mongoose.Types.ObjectId.isValid(id)),
+    ),
+  ];
+  const products = productIds.length
+    ? await Products.find({ _id: { $in: productIds } })
+        .select("_id returnProduct")
+        .lean()
+    : [];
+  const productById = new Map(products.map((product) => [String(product._id), product]));
+
+  return plainItems.map((item) => {
+    const product = productById.get(String(item?.productId)) || {
+      _id: item?.productId,
+      returnProduct: item?.returnProduct,
+    };
+    return {
+      ...item,
+      returnProduct: resolveProductReturnPolicyForProduct(product),
+    };
+  });
+};
 
 const getRequestedTypeFilter = (req) => {
   const requestedTypeId = resolveRequestedTypeId(req);
@@ -311,7 +344,10 @@ exports.addCart = async (req, res) => {
 
     return res.status(200).json({
       message: "Item added to cart.",
-      item: cartItem,
+      item: {
+        ...cartItem.toObject(),
+        returnProduct: resolveProductReturnPolicyForProduct(product),
+      },
     });
   } catch (error) {
     console.error("Error in add to cart", error);
@@ -382,10 +418,11 @@ exports.getCart = async (req, res) => {
     // Fetch stock data for the store
     const stockDoc = await stock.findOne({ storeId });
     if (!stockDoc) {
+      const itemsWithReturnPolicy = await attachReturnPoliciesToCartItems(items);
       return res.status(200).json({
         status: false,
         message: "No stock data found for the store.",
-        items,
+        items: itemsWithReturnPolicy,
       });
     }
     // Map stock data for quick lookup
@@ -424,6 +461,7 @@ exports.getCart = async (req, res) => {
       ...offerItems,
       ...(freeProductItem ? [freeProductItem] : []),
     ];
+    const cartItemsWithReturnPolicy = await attachReturnPoliciesToCartItems(allCartItems);
 
     let address = null;
 
@@ -596,8 +634,8 @@ exports.getCart = async (req, res) => {
     return res.status(200).json({
       status: true,
       message: "Cart items fetched successfully.",
-      items: allCartItems,
-      freeItems: freeProductItem ? [freeProductItem] : [],
+      items: cartItemsWithReturnPolicy,
+      freeItems: cartItemsWithReturnPolicy.filter((item) => item.isFreeProduct),
       subtotal: cartSubtotal,
       offerSummary: {
         cartDiscount: offerContext.cartDiscount.offer
@@ -731,7 +769,20 @@ exports.quantity = async (req, res) => {
       { new: true },
     );
 
-    return res.status(200).json({ message: "New Quantity:", updated_cart });
+    const product = updated_cart
+      ? await Products.findById(updated_cart.productId).select("_id returnProduct").lean()
+      : null;
+    return res.status(200).json({
+      message: "New Quantity:",
+      updated_cart: updated_cart
+        ? {
+            ...updated_cart.toObject(),
+            returnProduct: resolveProductReturnPolicyForProduct(
+              product || { _id: updated_cart.productId },
+            ),
+          }
+        : null,
+    });
   } catch (error) {
     console.error(error);
     return res
@@ -1256,10 +1307,11 @@ exports.applyCoupon = async (req, res) => {
         userId: carts[0].userId,
         storeId: carts[0].storeId,
       });
+      const clearedCartsWithReturnPolicy = await attachReturnPoliciesToCartItems(clearedCarts);
 
       return res.status(200).json({
         message: "Offers removed successfully",
-        carts: clearedCarts,
+        carts: clearedCartsWithReturnPolicy,
       });
     }
 
@@ -1386,12 +1438,13 @@ exports.applyCoupon = async (req, res) => {
       await cart.save();
       updatedCarts.push(cart);
     }
+    const updatedCartsWithReturnPolicy = await attachReturnPoliciesToCartItems(updatedCarts);
 
     return res.status(200).json({
       message: "Offer applied successfully",
       appliedOn: updatedCarts.map((c) => c._id),
       skipped,
-      carts: updatedCarts,
+      carts: updatedCartsWithReturnPolicy,
       offerSummary: {
         offerId: coupon._id,
         title: coupon.title,

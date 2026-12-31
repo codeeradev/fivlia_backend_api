@@ -47,7 +47,7 @@ const {
 const { Order, TempOrder } = require("../modals/order");
 const foodTypeModel = require("../modals/foodType");
 const {
-  resolveProductReturnPolicy,
+  resolveProductReturnPolicyForProduct,
   withReturnPolicy,
 } = require("../utils/returnPolicy");
 
@@ -541,7 +541,7 @@ exports.forwebgetProduct = async (req, res) => {
         }));
       }
 
-      finalProd.returnProduct = resolveProductReturnPolicy(product.returnProduct);
+      finalProd.returnProduct = resolveProductReturnPolicyForProduct(product);
 
       enriched.push(finalProd);
     }
@@ -1873,7 +1873,7 @@ exports.getAllSellerProducts = async (req, res) => {
           status: productStockEntries.some((s) => s.status) ?? false,
           storeId: seller._id,
           storeName: seller.storeName,
-          returnProduct: resolveProductReturnPolicy(prod.returnProduct),
+          returnProduct: resolveProductReturnPolicyForProduct(prod),
         };
       }),
     );
@@ -2371,7 +2371,7 @@ exports.forwebGetSingleProduct = async (req, res) => {
       }),
     };
 
-    enrichedProduct.returnProduct = resolveProductReturnPolicy(product.returnProduct);
+    enrichedProduct.returnProduct = resolveProductReturnPolicyForProduct(product);
 
     // ✅ Final response
     return res.status(200).json({

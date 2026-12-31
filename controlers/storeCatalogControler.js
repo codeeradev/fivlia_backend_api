@@ -11,6 +11,7 @@ const Store = require("../modals/store");
 const Stock = require("../modals/StoreStock");
 const Products = require("../modals/Product");
 const CategoryModel = require("../modals/category");
+const { resolveProductReturnPolicyForProduct } = require("../utils/returnPolicy");
 const {
   buildProductCategoryFilter,
   loadCategoryTrees,
@@ -154,9 +155,13 @@ exports.getStoreProducts = async (req, res) => {
       products.map((p) => p._id),
     );
     applyStockToProducts(products, stockEntries);
+    const productsWithReturnPolicy = products.map((product) => ({
+      ...product,
+      returnProduct: resolveProductReturnPolicyForProduct(product),
+    }));
 
     const body = {
-      products,
+      products: productsWithReturnPolicy,
       total,
       page,
       limit,

@@ -10,6 +10,7 @@ const Banner = require("../modals/banner");
 const Type = require("../modals/type");
 const { getWebsiteGlobalSettings } = require("../utils/globalDelivery");
 const { getSettingsForGlobalDelivery } = require("../utils/globalDeliverySettings");
+const { resolveProductReturnPolicyForProduct } = require("../utils/returnPolicy");
 
 const INQUIRY_TYPES = new Set(["general", "seller", "delivery"]);
 const pageArgs = (query) => ({
@@ -166,6 +167,7 @@ const attachGlobalStock = (products, stores, stockByProduct) => {
     });
     return {
       ...product,
+      returnProduct: resolveProductReturnPolicyForProduct(product),
       variants,
       inventory: variants.map((variant) => ({ variantId: variant._id, quantity: Number(byVariant.get(String(variant._id))?.quantity || 0) })),
       storeId: first?.storeId,

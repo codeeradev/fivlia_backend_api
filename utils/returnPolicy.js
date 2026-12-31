@@ -1,3 +1,5 @@
+const crypto = require("node:crypto");
+
 const RETURN_POLICY = Object.freeze({
   NO_RETURN: "No Return",
   NO_EXCHANGE: "No Exchange",
@@ -98,6 +100,34 @@ const resolveProductReturnPolicy = (returnProduct) => {
   };
 };
 
+const stableFallbackPolicyId = (productId) => {
+  if (productId === undefined || productId === null || productId === "") {
+    return undefined;
+  }
+
+  // Older product records may not have the returnProduct subdocument (and
+  // therefore have no subdocument _id). Give API responses a stable, valid
+  // ObjectId-shaped fallback without changing the database or generating a
+  // different ID on every request.
+  return crypto
+    .createHash("sha256")
+    .update(`fivlia:returnProduct:${String(productId)}`)
+    .digest("hex")
+    .slice(0, 24);
+};
+
+const resolveProductReturnPolicyForProduct = (product) => {
+  if (!product || typeof product !== "object" || Array.isArray(product)) {
+    return resolveProductReturnPolicy(product);
+  }
+
+  const resolved = resolveProductReturnPolicy(product.returnProduct);
+  if (resolved._id) return resolved;
+
+  const fallbackId = stableFallbackPolicyId(product._id);
+  return fallbackId ? { ...resolved, _id: fallbackId } : resolved;
+};
+
 const withReturnPolicy = (product) => {
   if (!product || typeof product !== "object" || Array.isArray(product)) {
     return product;
@@ -105,7 +135,7 @@ const withReturnPolicy = (product) => {
 
   return {
     ...product,
-    returnProduct: resolveProductReturnPolicy(product.returnProduct),
+    returnProduct: resolveProductReturnPolicyForProduct(product),
   };
 };
 
@@ -323,6 +353,7 @@ module.exports = {
   parseReturnPolicyInput,
   resolveReturnPolicy,
   resolveProductReturnPolicy,
+  resolveProductReturnPolicyForProduct,
   withReturnPolicy,
   getReturnWindowDays,
   getReturnItemEligibility,

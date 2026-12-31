@@ -5,6 +5,7 @@ const {
   parseReturnPolicyInput,
   resolveReturnPolicy,
   resolveProductReturnPolicy,
+  resolveProductReturnPolicyForProduct,
   withReturnPolicy,
   getReturnItemEligibility,
   getReturnEligibility,
@@ -45,6 +46,30 @@ test("product APIs default missing or invalid saved policies to No Return in eve
       RETURN_POLICY.NO_RETURN,
     );
   }
+});
+
+test("product API fallback includes a stable returnProduct id and title", () => {
+  const product = { _id: "685123456789abcdef012345", productName: "Legacy product" };
+  const first = resolveProductReturnPolicyForProduct(product);
+  const second = resolveProductReturnPolicyForProduct(product);
+  const wrapped = withReturnPolicy(product);
+
+  assert.match(first._id, /^[a-f0-9]{24}$/);
+  assert.equal(first._id, second._id);
+  assert.equal(first.title, RETURN_POLICY.NO_RETURN);
+  assert.deepEqual(wrapped.returnProduct, first);
+});
+
+test("product API fallback preserves a saved returnProduct id", () => {
+  const product = {
+    _id: "685123456789abcdef012345",
+    returnProduct: { _id: "685abcdef0123456789abcde", title: "3 Day Return" },
+  };
+
+  assert.deepEqual(resolveProductReturnPolicyForProduct(product), {
+    _id: "685abcdef0123456789abcde",
+    title: RETURN_POLICY.THREE_DAY_RETURN,
+  });
 });
 
 test("product APIs preserve explicitly saved 10-day policies", () => {

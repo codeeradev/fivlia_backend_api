@@ -22,6 +22,7 @@ const mongoose = require("mongoose");
 const { notifyEntity } = require("../../utils/notifyStore");
 const { buildOfferPreviewText } = require("../../utils/storeOffer");
 const { isTruthyFlag, toNumber } = require("../../utils/sellerDelivery");
+const { resolveProductReturnPolicyForProduct } = require("../../utils/returnPolicy");
 
 const parseMaybeJson = (value, fallback) => {
   if (value === undefined || value === null || value === "") {
@@ -476,6 +477,8 @@ exports.getSeller = async (req, res) => {
           });
         }
       }
+
+      product.returnProduct = resolveProductReturnPolicyForProduct(product);
     }
 
     // 6️⃣ Fetch SELLER products (use their own stock field)

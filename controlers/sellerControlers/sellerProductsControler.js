@@ -7,6 +7,7 @@ const Category = require("../../modals/category");
 const Stock = require("../../modals/StoreStock");
 const foodTypeModel = require("../../modals/foodType");
 const { SettingAdmin } = require("../../modals/setting");
+const { resolveProductReturnPolicyForProduct } = require("../../utils/returnPolicy");
 
 exports.addCategoryInSeller = async (req, res) => {
   try {
@@ -234,15 +235,21 @@ exports.getCategoryProduct = async (req, res) => {
     const products = await Product.find(query)
       .select(
         "_id productName productThumbnailUrl " +
+          "returnProduct " +
           "category._id category.name " +
           "subCategory._id subCategory.name " +
           "subSubCategory._id subSubCategory.name ",
       )
       .lean();
 
+    const productsWithReturnPolicy = products.map((product) => ({
+      ...product,
+      returnProduct: resolveProductReturnPolicyForProduct(product),
+    }));
+
     res
       .status(200)
-      .json({ message: "Products fetched successfully", products });
+      .json({ message: "Products fetched successfully", products: productsWithReturnPolicy });
   } catch (error) {
     console.error(error);
     return res
@@ -409,7 +416,7 @@ exports.getSellerProducts = async (req, res) => {
       .skip(skip)
       .limit(numericLimit)
       .select(
-        "productName mrp sku sell_price productThumbnailUrl category subCategory subSubCategory variants isVeg typeId foodTypeId",
+        "productName mrp sku sell_price productThumbnailUrl category subCategory subSubCategory variants isVeg typeId foodTypeId returnProduct",
       )
       .lean();
 
@@ -541,6 +548,7 @@ exports.getSellerProducts = async (req, res) => {
           commission,
           foodTax,
           isFoodProduct,
+          returnProduct: resolveProductReturnPolicyForProduct(prod),
         };
       }),
     );
@@ -846,11 +854,16 @@ exports.getUnapprovedProducts = async (req, res) => {
       .limit(limit)
       .lean();
 
+    const productsWithReturnPolicy = products.map((product) => ({
+      ...product,
+      returnProduct: resolveProductReturnPolicyForProduct(product),
+    }));
+
     res.status(200).json({
       total,
       page,
       limit,
-      products,
+      products: productsWithReturnPolicy,
     });
   } catch (error) {
     console.error("Error fetching unapproved products:", error);
