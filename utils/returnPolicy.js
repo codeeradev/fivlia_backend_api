@@ -1,14 +1,103 @@
-// NEW FILE: utils/returnPolicy.js
-// One place for the item-return rules. Change the two constants below to
-// change the policy for everyone (mobile app reads the result from the API).
+const RETURN_POLICY = Object.freeze({
+  NO_RETURN: "No Return",
+  NO_EXCHANGE: "No Exchange",
+  THREE_DAY_RETURN: "3 Day Return",
+  TEN_DAY_RETURN: "10 Days Return",
+});
 
-const RETURN_WINDOW_DAYS = 10; // days after delivery
-const RETURN_ALLOWED_SCOPES = ["global"]; // add "city" here to allow local orders too
-const RETURN_MAX_IMAGES = 5; // photos per return request
-const RETURN_IMAGE_MAX_MB = 5; // size limit per photo
-const RETURN_IMAGES_REQUIRED = false; // true = customer must attach at least 1 photo
+const RETURN_POLICY_TITLES = Object.freeze(Object.values(RETURN_POLICY));
 
+// Existing products and orders without a saved policy retain the behavior
+// they had before product-level policies were introduced.
+const LEGACY_GLOBAL_RETURN_WINDOW_DAYS = 10;
+const RETURN_MAX_IMAGES = 5;
+const RETURN_IMAGE_MAX_MB = 5;
+const RETURN_IMAGES_REQUIRED = false;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const normalizeReturnPolicyTitle = (value) => {
+  const rawTitle =
+    typeof value === "string"
+      ? value
+      : value && typeof value === "object"
+        ? value.title
+        : "";
+  const normalized = String(rawTitle || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+
+  if (["no return", "non returnable", "not returnable"].includes(normalized)) {
+    return RETURN_POLICY.NO_RETURN;
+  }
+  if (["no exchange", "non returnable and no exchange"].includes(normalized)) {
+    return RETURN_POLICY.NO_EXCHANGE;
+  }
+  if (["3 day return", "3 days return", "3-day return", "3-days return"].includes(normalized)) {
+    return RETURN_POLICY.THREE_DAY_RETURN;
+  }
+  if (["10 day return", "10 days return", "10-day return", "10-days return"].includes(normalized)) {
+    return RETURN_POLICY.TEN_DAY_RETURN;
+  }
+
+  return null;
+};
+
+const parseReturnPolicyInput = (value) => {
+  if (value === undefined || value === null || value === "") return null;
+
+  let parsed = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      parsed = value;
+    }
+  }
+
+  const title = normalizeReturnPolicyTitle(parsed);
+  if (!title) {
+    throw new Error(`Return policy must be one of: ${RETURN_POLICY_TITLES.join(", ")}`);
+  }
+
+  return { title };
+};
+
+const getLegacyReturnPolicyTitle = (serviceScope) =>
+  String(serviceScope || "").trim().toLowerCase() === "global"
+    ? RETURN_POLICY.TEN_DAY_RETURN
+    : RETURN_POLICY.NO_RETURN;
+
+const resolveReturnPolicy = (returnProduct, serviceScope = "city") => {
+  const saved =
+    returnProduct && typeof returnProduct === "object" && !Array.isArray(returnProduct)
+      ? returnProduct
+      : {};
+  const title = normalizeReturnPolicyTitle(saved.title);
+
+  return {
+    ...saved,
+    title: title || getLegacyReturnPolicyTitle(serviceScope),
+  };
+};
+
+const withReturnPolicy = (product, serviceScope = "city") => {
+  if (!product || typeof product !== "object" || Array.isArray(product)) {
+    return product;
+  }
+
+  return {
+    ...product,
+    returnProduct: resolveReturnPolicy(product.returnProduct, serviceScope),
+  };
+};
+
+const getReturnWindowDays = (returnProduct, serviceScope = "city") => {
+  const title = resolveReturnPolicy(returnProduct, serviceScope).title;
+  if (title === RETURN_POLICY.THREE_DAY_RETURN) return 3;
+  if (title === RETURN_POLICY.TEN_DAY_RETURN) return 10;
+  return 0;
+};
 
 const itemKey = (productId, varientId) =>
   `${String(productId)}|${varientId ? String(varientId) : ""}`;
@@ -19,8 +108,11 @@ const requestedQtyMap = (order) => {
   for (const rr of order?.returnRequests || []) {
     if (rr.status === "rejected") continue;
     for (const it of rr.items || []) {
-      const k = itemKey(it.productId, it.varientId);
-      map.set(k, (map.get(k) || 0) + Number(it.quantity || 0));
+      const key = itemKey(it.productId, it.varientId);
+      const quantity = Number(it.quantity);
+      if (Number.isFinite(quantity) && quantity > 0) {
+        map.set(key, (map.get(key) || 0) + quantity);
+      }
     }
   }
   return map;
@@ -31,66 +123,145 @@ const remainingQtyMap = (order) => {
   const requested = requestedQtyMap(order);
   const ordered = new Map();
   for (const it of order?.items || []) {
-    const k = itemKey(it.productId, it.varientId);
-    ordered.set(k, (ordered.get(k) || 0) + Number(it.quantity || 0));
+    const key = itemKey(it.productId, it.varientId);
+    const quantity = Number(it.quantity);
+    if (Number.isFinite(quantity) && quantity > 0) {
+      ordered.set(key, (ordered.get(key) || 0) + quantity);
+    }
   }
   const remaining = new Map();
-  for (const [k, qty] of ordered) {
-    remaining.set(k, Math.max(0, qty - (requested.get(k) || 0)));
+  for (const [key, quantity] of ordered) {
+    remaining.set(key, Math.max(0, quantity - (requested.get(key) || 0)));
   }
   return remaining;
 };
 
-const getReturnEligibility = (order, now = new Date()) => {
+const getReturnItemEligibility = (
+  order,
+  item,
+  now = new Date(),
+  remainingQuantity,
+) => {
+  const policy = resolveReturnPolicy(item?.returnProduct, order?.serviceScope);
+  const windowDays = getReturnWindowDays(policy);
+  const deliveredAt = order?.orderDeliveredTime || null;
+  const availableQuantity =
+    remainingQuantity === undefined
+      ? remainingQtyMap(order).get(itemKey(item?.productId, item?.varientId)) || 0
+      : remainingQuantity;
   const base = {
+    productId: item?.productId || null,
+    varientId: item?.varientId || null,
+    policy: policy.title,
     canRequestReturn: false,
     reason: "",
-    windowDays: RETURN_WINDOW_DAYS,
-    deliveredAt: order?.orderDeliveredTime || null,
+    windowDays,
+    deliveredAt,
     returnWindowEndsAt: null,
     daysLeft: 0,
+    remainingQuantity: availableQuantity,
   };
 
-  const scope = order?.serviceScope || "city";
-  if (!RETURN_ALLOWED_SCOPES.includes(scope)) {
-    return { ...base, reason: "Returns are not available for this order" };
+  if (!windowDays) {
+    return {
+      ...base,
+      reason:
+        policy.title === RETURN_POLICY.NO_EXCHANGE
+          ? "This product cannot be returned or exchanged"
+          : "This product is not eligible for return",
+    };
   }
-
   if (String(order?.orderStatus || "").trim().toLowerCase() !== "delivered") {
     return { ...base, reason: "Order is not delivered yet" };
   }
-
-  if (!order?.orderDeliveredTime) {
+  if (!deliveredAt) {
     return { ...base, reason: "Delivery time is not recorded for this order" };
   }
 
-  const endsAt = new Date(
-    new Date(order.orderDeliveredTime).getTime() + RETURN_WINDOW_DAYS * DAY_MS,
-  );
-  const msLeft = endsAt.getTime() - now.getTime();
+  const endsAt = new Date(new Date(deliveredAt).getTime() + windowDays * DAY_MS);
+  if (Number.isNaN(endsAt.getTime())) {
+    return { ...base, reason: "Delivery time is invalid for this order" };
+  }
+  const millisecondsLeft = endsAt.getTime() - now.getTime();
   const withWindow = {
     ...base,
     returnWindowEndsAt: endsAt,
-    daysLeft: msLeft > 0 ? Math.ceil(msLeft / DAY_MS) : 0,
+    daysLeft: millisecondsLeft > 0 ? Math.ceil(millisecondsLeft / DAY_MS) : 0,
   };
 
-  if (msLeft <= 0) {
+  if (millisecondsLeft <= 0) {
     return {
       ...withWindow,
-      reason: `Return window of ${RETURN_WINDOW_DAYS} days has ended`,
+      reason: `Return window of ${windowDays} days has ended`,
     };
   }
-
-  const anyLeft = [...remainingQtyMap(order).values()].some((q) => q > 0);
-  if (!anyLeft) {
-    return { ...withWindow, reason: "Return already requested for all items" };
+  if (availableQuantity <= 0) {
+    return { ...withWindow, reason: "Return already requested for this item" };
   }
 
   return { ...withWindow, canRequestReturn: true };
 };
 
-// Return flow never changes order.orderStatus (it stays "Delivered"), so the app
-// needs a derived label. Rejected requests are ignored (order is still delivered).
+const getReturnEligibility = (order, now = new Date()) => {
+  const items = Array.isArray(order?.items) ? order.items : [];
+  const remaining = remainingQtyMap(order);
+  const itemEligibility = items.map((item) =>
+    getReturnItemEligibility(
+      order,
+      item,
+      now,
+      remaining.get(itemKey(item?.productId, item?.varientId)) || 0,
+    ),
+  );
+  const eligibleItems = itemEligibility.filter((item) => item.canRequestReturn);
+  const windows = [...new Set(itemEligibility.map((item) => item.windowDays).filter(Boolean))];
+  const eligibleWindows = [...new Set(eligibleItems.map((item) => item.windowDays))];
+  const eligibleEndTimes = [
+    ...new Set(
+      eligibleItems
+        .map((item) => item.returnWindowEndsAt?.getTime())
+        .filter(Number.isFinite),
+    ),
+  ];
+  const daysLeft = eligibleItems.reduce(
+    (max, item) => Math.max(max, item.daysLeft),
+    0,
+  );
+
+  let reason = "";
+  if (!eligibleItems.length) {
+    if (String(order?.orderStatus || "").trim().toLowerCase() !== "delivered") {
+      reason = "Order is not delivered yet";
+    } else if (!order?.orderDeliveredTime) {
+      reason = "Delivery time is not recorded for this order";
+    } else if (itemEligibility.length) {
+      reason = itemEligibility.every((item) => item.reason === itemEligibility[0].reason)
+        ? itemEligibility[0].reason
+        : "No items are eligible for return";
+    } else {
+      reason = "Order has no items to return";
+    }
+  }
+
+  return {
+    canRequestReturn: eligibleItems.length > 0,
+    reason,
+    // Keep windowDays numeric for older mobile clients. New clients should use
+    // each item entry when a mixed-policy order has different windows.
+    windowDays: eligibleWindows.length
+      ? Math.max(...eligibleWindows)
+      : windows.length
+        ? Math.max(...windows)
+        : 0,
+    windowDaysVaries: eligibleWindows.length > 1,
+    deliveredAt: order?.orderDeliveredTime || null,
+    returnWindowEndsAt:
+      eligibleEndTimes.length === 1 ? new Date(eligibleEndTimes[0]) : null,
+    daysLeft,
+    items: itemEligibility,
+  };
+};
+
 const RETURN_STATUS_LABELS = {
   requested: "Return Requested",
   approved: "Return Approved",
@@ -101,7 +272,7 @@ const RETURN_STATUS_LABELS = {
 const getReturnDisplayStatus = (order) => {
   const base = String(order?.orderStatus || "");
   const all = order?.returnRequests || [];
-  const active = all.filter((r) => r?.status && r.status !== "rejected");
+  const active = all.filter((request) => request?.status && request.status !== "rejected");
   const none = {
     displayStatus: base,
     returnStatus: all.length ? "rejected" : "",
@@ -109,11 +280,10 @@ const getReturnDisplayStatus = (order) => {
   };
   if (!active.length || base.trim().toLowerCase() !== "delivered") return none;
 
-  // latest request wins (requestedAt, else array order)
   const latest = active.reduce((a, b) =>
     new Date(b.requestedAt || 0) >= new Date(a.requestedAt || 0) ? b : a,
   );
-  const isPartialReturn = [...remainingQtyMap(order).values()].some((q) => q > 0);
+  const isPartialReturn = [...remainingQtyMap(order).values()].some((quantity) => quantity > 0);
   const displayStatus =
     latest.status === "refunded" && isPartialReturn
       ? "Partially Returned"
@@ -123,13 +293,23 @@ const getReturnDisplayStatus = (order) => {
 };
 
 module.exports = {
-  getReturnDisplayStatus,
-  RETURN_WINDOW_DAYS,
-  RETURN_ALLOWED_SCOPES,
+  RETURN_POLICY,
+  RETURN_POLICY_TITLES,
+  // Kept as a compatibility export for existing internal callers. New policy
+  // decisions must use the saved product policy via getReturnWindowDays.
+  RETURN_WINDOW_DAYS: LEGACY_GLOBAL_RETURN_WINDOW_DAYS,
+  LEGACY_GLOBAL_RETURN_WINDOW_DAYS,
   RETURN_MAX_IMAGES,
   RETURN_IMAGE_MAX_MB,
   RETURN_IMAGES_REQUIRED,
+  normalizeReturnPolicyTitle,
+  parseReturnPolicyInput,
+  resolveReturnPolicy,
+  withReturnPolicy,
+  getReturnWindowDays,
+  getReturnItemEligibility,
   itemKey,
   remainingQtyMap,
   getReturnEligibility,
+  getReturnDisplayStatus,
 };

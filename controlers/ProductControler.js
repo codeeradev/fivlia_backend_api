@@ -34,7 +34,12 @@ const {
   resolveVariantSimple,
 } = require("../utils/ProductBulkUploadFunctions");
 const { filterProductsByRequestedType } = require("../utils/productTypeFilter");
-const { RETURN_WINDOW_DAYS } = require("../utils/returnPolicy");
+const {
+  RETURN_POLICY,
+  normalizeReturnPolicyTitle,
+  parseReturnPolicyInput,
+  resolveReturnPolicy,
+} = require("../utils/returnPolicy");
 const {
   isInStock,
   getGlobalStoreIdSet,
@@ -380,23 +385,18 @@ exports.addProduct = async (req, res) => {
           subsub._id.toString() === subSubCategory,
       );
 
-    let returnProductData = null;
-    if (returnProduct) {
-      try {
-        const parsedReturn =
-          typeof returnProduct === "string"
-            ? JSON.parse(returnProduct)
-            : returnProduct;
-        returnProductData = { title: parsedReturn.title?.trim() || "" };
+    let returnProductData;
+    try {
+      returnProductData = returnProduct
+        ? parseReturnPolicyInput(returnProduct)
+        : { title: RETURN_POLICY.NO_RETURN };
+    } catch (err) {
+      return res.status(400).json({ message: err.message });
+    }
 
-        // ✅ Get image key from S3-uploaded file
-        const uploadedFile = req.files?.file?.[0];
-        if (uploadedFile && uploadedFile.key) {
-          returnProductData.image = `/${uploadedFile.key}`; // prepend '/'
-        }
-      } catch (err) {
-        console.error("ReturnProduct parse/upload error:", err);
-      }
+    const returnPolicyImage = req.files?.file?.[0];
+    if (returnPolicyImage?.key) {
+      returnProductData.image = `/${returnPolicyImage.key}`;
     }
 
     const parsedVariantsArray = parsedVariants.map((v) => ({
@@ -467,7 +467,7 @@ exports.addProduct = async (req, res) => {
       }),
       ...(sku && { sku }),
       ...(sellerId && { sellerId }),
-      ...(returnProduct && { returnProduct: returnProductData }),
+      returnProduct: returnProductData,
       ...(ribbon && { ribbon }),
       ...(typeId && { typeId }),
       ...(unit && typeof unit === "string" && { unit: { name: unit } }),
@@ -741,23 +741,11 @@ exports.getProduct = async (req, res) => {
         storeName: best ? best.storeName : null,
       };
 
-      // ✅ Return label is decided by the store that serves the product,
-      //    NOT by the value saved on the product:
-      //      global store          → "10 Days Return"
-      //      zone / local store    → "No Return"
-      //    No stock anywhere (no store) → follow the user's mode:
-      //      user has an open zone store → "No Return", otherwise → "10 Days Return"
       const servingStore = best ? storeMapById[String(best.storeId)] : null;
-      const isGlobalProduct = servingStore
-        ? servingStore.serviceScope === "global"
-        : !stores?.hasLocalStores;
-
-      finalProduct.returnProduct = isGlobalProduct
-        ? {
-            ...(product.returnProduct || {}),
-            title: `${RETURN_WINDOW_DAYS} Days Return`,
-          }
-        : { title: "No Return" };
+      finalProduct.returnProduct = resolveReturnPolicy(
+        product.returnProduct,
+        servingStore?.serviceScope || (stores?.hasLocalStores ? "city" : "global"),
+      );
 
       // ✅ Build inventory (zero if no variantOptions matched)
       finalProduct.inventory = product.variants.map((variant) => {
@@ -1066,13 +1054,10 @@ exports.bestSelling = async (req, res) => {
         storeName: bestVariant.storeName,
       };
 
-      // ✅ Global store product → 10 Days Return (zone products untouched)
-      if (storeMap[String(bestVariant.storeId)]?.serviceScope === "global") {
-        enrichedProduct.returnProduct = {
-          ...(product.returnProduct || {}),
-          title: `${RETURN_WINDOW_DAYS} Days Return`,
-        };
-      }
+      enrichedProduct.returnProduct = resolveReturnPolicy(
+        product.returnProduct,
+        storeMap[String(bestVariant.storeId)]?.serviceScope || "city",
+      );
 
       // Inventory mapping
       enrichedProduct.inventory = product.variants.map((variant) => {
@@ -1372,16 +1357,14 @@ exports.searchProduct = async (req, res) => {
         product.storeId = bestStore._id;
         product.storeName = bestStore.soldBy?.storeName || bestStore.storeName;
 
-        // ✅ Global store product → 10 Days Return (zone products untouched)
-        if (bestStore.serviceScope === "global") {
-          product.returnProduct = {
-            ...(product.returnProduct || {}),
-            title: `${RETURN_WINDOW_DAYS} Days Return`,
-          };
-        }
       } else {
         product.storeName = {};
       }
+
+      product.returnProduct = resolveReturnPolicy(
+        product.returnProduct,
+        bestStore?.serviceScope || (stores?.serviceMode === "global_only" ? "global" : "city"),
+      );
     }
 
     const sellerIds = sellers.map((s) => s._id);
@@ -1448,7 +1431,7 @@ exports.searchProduct = async (req, res) => {
 // same count / totalPages / currentPage / limit (default limit stays 80).
 // Uses the imports already at the top of that file
 // (mongoose, Products, Stock, Cart, Category, getStoresWithinRadius,
-//  filterProductsByRequestedType, RETURN_WINDOW_DAYS).
+//  filterProductsByRequestedType, resolveReturnPolicy).
 
 // exports.getFeatureProduct = async (req, res) => {
 //   try {
@@ -1678,12 +1661,10 @@ exports.searchProduct = async (req, res) => {
 //           inCart: { status: false, qty: 0, variantIds: [] },
 //         };
 
-//         if (storeMap[String(bestVariant.storeId)]?.serviceScope === "global") {
-//           enrichedProduct.returnProduct = {
-//             ...(product.returnProduct || {}),
-//             title: `${RETURN_WINDOW_DAYS} Days Return`,
-//           };
-//         }
+//         enrichedProduct.returnProduct = resolveReturnPolicy(
+//           product.returnProduct,
+//           storeMap[String(bestVariant.storeId)]?.serviceScope || "city",
+//         );
 
 //         // override variant prices (same in-place update as before)
 //         product.variants.forEach((variant) => {
@@ -1966,14 +1947,10 @@ exports.getFeatureProduct = async (req, res) => {
           inCart: { status: false, qty: 0, variantIds: [] },
         };
 
-        // ✅ Global store products: return is allowed only within the return
-        //    window (utils/returnPolicy.js). Zone/local products are untouched.
-        if (storeMap[String(bestVariant.storeId)]?.serviceScope === "global") {
-          enrichedProduct.returnProduct = {
-            ...(product.returnProduct || {}),
-            title: `${RETURN_WINDOW_DAYS} Days Return`,
-          };
-        }
+        enrichedProduct.returnProduct = resolveReturnPolicy(
+          product.returnProduct,
+          storeMap[String(bestVariant.storeId)]?.serviceScope || "city",
+        );
 
         // ✅ Override variant prices
         product.variants.forEach((variant) => {
@@ -2301,7 +2278,7 @@ exports.updateProduct = async (req, res) => {
     }
 
     // Fetch the existing product to get its variants
-    const existingProduct = await Products.findById(id).select("variants");
+    const existingProduct = await Products.findById(id).select("variants returnProduct");
     if (!existingProduct) {
       return res.status(404).json({ message: "Product not found" });
     }
@@ -2577,30 +2554,23 @@ exports.updateProduct = async (req, res) => {
     }
 
     let returnProductData = null;
-    if (returnProduct) {
+    if (returnProduct !== undefined && returnProduct !== null && returnProduct !== "") {
       try {
-        const parsedReturn =
-          typeof returnProduct === "string"
-            ? JSON.parse(returnProduct)
-            : returnProduct;
-
+        const parsedReturn = parseReturnPolicyInput(returnProduct);
         returnProductData = {
-          _id: new mongoose.Types.ObjectId(),
-          title: parsedReturn.title?.trim() || "",
+          ...(parsedReturn || {}),
+          _id: existingProduct.returnProduct?._id || new mongoose.Types.ObjectId(),
+          ...(existingProduct.returnProduct?.image
+            ? { image: existingProduct.returnProduct.image }
+            : {}),
         };
 
         const uploadedFile = req.files?.file?.[0];
-        if (uploadedFile && uploadedFile.key) {
+        if (uploadedFile?.key) {
           returnProductData.image = `/${uploadedFile.key}`;
-        } else {
-          console.warn("❗ No file provided for returnProduct image");
         }
-        // console.log(
-        //   "🧾 Final returnProductData:",
-        //   JSON.stringify(returnProductData, null, 2)
-        // );
       } catch (err) {
-        console.warn("❗ Failed to parse returnProduct:", err.message);
+        return res.status(400).json({ message: err.message });
       }
     }
 
@@ -2957,13 +2927,12 @@ exports.getRelatedProducts = async (req, res) => {
       // ✅ If product had no stock → soldBy stays empty
       if (!hasStock) {
         relProduct.soldBy = {};
-      } else if (relStore?.serviceScope === "global") {
-        // ✅ Global store product → 10 Days Return (zone products untouched)
-        relProduct.returnProduct = {
-          ...(relProduct.returnProduct || {}),
-          title: `${RETURN_WINDOW_DAYS} Days Return`,
-        };
       }
+      relProduct.returnProduct = resolveReturnPolicy(
+        relProduct.returnProduct,
+        relStore?.serviceScope ||
+          (relatedScopeById.get(String(relProduct._id)) === "global" ? "global" : "city"),
+      );
     }
 
     // Zone first, decided PER TYPE (see getProduct).
@@ -3358,6 +3327,11 @@ exports.checkSimilarProduct = async (req, res) => {
         }
       });
 
+      finalProduct.returnProduct = resolveReturnPolicy(
+        product.returnProduct,
+        store.serviceScope || "city",
+      );
+
       finalProducts.push(finalProduct);
     }
 
@@ -3482,16 +3456,14 @@ exports.getSingleProduct = async (req, res) => {
       }),
     };
 
-    // ✅ Global store product → 10 Days Return (zone products untouched)
-    if (
-      bestOption &&
-      storeMap[String(bestOption.storeId)]?.serviceScope === "global"
-    ) {
-      enrichedProduct.returnProduct = {
-        ...(product.returnProduct || {}),
-        title: `${RETURN_WINDOW_DAYS} Days Return`,
-      };
-    }
+    enrichedProduct.returnProduct = resolveReturnPolicy(
+      product.returnProduct,
+      bestOption
+        ? storeMap[String(bestOption.storeId)]?.serviceScope || "city"
+        : matchedStores.every((store) => store.serviceScope === "global")
+          ? "global"
+          : "city",
+    );
 
     // ✅ Step 8: Cart status
     const cart = await Cart.findOne({ userId, productId: product._id }).lean();
@@ -3700,12 +3672,15 @@ exports.bulkProductUpload = async (req, res) => {
             });
           }
 
-          let returnPolicyValue = "";
+          let returnPolicyValue = "No Return";
           if (n["return policy"] !== undefined) {
             const rp = String(n["return policy"]).trim();
-
-            if (rp === "0") returnPolicyValue = "No Return";
-            else if (rp === "1") returnPolicyValue = "3 Day Return";
+            const importedPolicy = normalizeReturnPolicyTitle(rp);
+            if (importedPolicy) returnPolicyValue = importedPolicy;
+            else if (rp === "0") returnPolicyValue = RETURN_POLICY.NO_RETURN;
+            else if (rp === "1") returnPolicyValue = RETURN_POLICY.THREE_DAY_RETURN;
+            else if (rp === "2") returnPolicyValue = RETURN_POLICY.NO_EXCHANGE;
+            else if (rp === "3") returnPolicyValue = RETURN_POLICY.TEN_DAY_RETURN;
           }
 
           // WEIGHT (optional, defaults to 0 kg if missing/invalid)

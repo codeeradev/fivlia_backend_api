@@ -78,6 +78,7 @@ const {
 const {
   getReturnEligibility,
   getReturnDisplayStatus,
+  resolveReturnPolicy,
 } = require("../utils/returnPolicy");
 const {
   isGlobalStore,
@@ -570,7 +571,7 @@ exports.placeOrder = async (req, res) => {
       const productId = item.productId || item._doc?.productId;
 
       const product = await Products.findById(productId)
-        .select("tax category typeId foodTypeId isVeg")
+        .select("tax category typeId foodTypeId isVeg returnProduct")
         .lean();
       if (!product) {
         console.error(`Product not found: ${item.productId}`);
@@ -608,6 +609,7 @@ exports.placeOrder = async (req, res) => {
         typeName,
         foodTypeId: product.foodTypeId,
         isVeg: product.isVeg,
+        returnProduct: resolveReturnPolicy(product.returnProduct, orderScope),
         offerId: item.offerId || null,
         offerTitle: item.offerTitle || null,
         offerType: item.offerType || null,
@@ -620,7 +622,7 @@ exports.placeOrder = async (req, res) => {
       const freeProduct = await Products.findById(
         offerContext.freeProductItem.productId,
       )
-        .select("tax category productName productThumbnailUrl typeId foodTypeId isVeg")
+        .select("tax category productName productThumbnailUrl typeId foodTypeId isVeg returnProduct")
         .lean();
 
       if (freeProduct) {
@@ -650,6 +652,7 @@ exports.placeOrder = async (req, res) => {
               : freeCategory?.typeId?.name,
           foodTypeId: freeProduct.foodTypeId,
           isVeg: freeProduct.isVeg,
+          returnProduct: resolveReturnPolicy(freeProduct.returnProduct, orderScope),
           offerId: offerContext.freeProductItem.offerId || null,
           offerTitle: offerContext.freeProductItem.offerTitle || null,
           offerType: offerContext.freeProductItem.offerType || "free_product",
@@ -1591,9 +1594,10 @@ exports.getOrders = async (req, res) => {
         : { fullName: "N/A", fullAddress: "N/A" };
 
       // Inject variant info inside items
-      const itemsWithVariant = (order.items || []).map((item) =>
-        attachVariantInfo(item, productMap),
-      );
+      const itemsWithVariant = (order.items || []).map((item) => ({
+        ...attachVariantInfo(item, productMap),
+        returnProduct: resolveReturnPolicy(item.returnProduct, order.serviceScope),
+      }));
 
       const platformFeeAmount = roundPlatformFeeAmount(order.platformFeeAmount ?? order.platformFee);
       const totalAmount = roundMoney(order.totalAmount ?? order.totalPrice);
@@ -1777,6 +1781,7 @@ exports.getOrderDetails = async (req, res) => {
             price: item.price,
             image: item.image,
             gst: item.gst,
+            returnProduct: resolveReturnPolicy(item.returnProduct, order.serviceScope),
             storeId: order.storeId,
             productId: item.productId,
             varientId: item.varientId,

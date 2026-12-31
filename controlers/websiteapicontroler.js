@@ -46,7 +46,7 @@ const {
 } = require("../utils/storeOffer");
 const { Order, TempOrder } = require("../modals/order");
 const foodTypeModel = require("../modals/foodType");
-const { RETURN_WINDOW_DAYS } = require("../utils/returnPolicy");
+const { resolveReturnPolicy, withReturnPolicy } = require("../utils/returnPolicy");
 
 exports.forwebbestselling = async (req, res) => {
   try {
@@ -258,6 +258,12 @@ exports.forwebbestselling = async (req, res) => {
     const filteredBestProducts = filterProductsByRequestedType(
       enrichedBestProducts,
       req,
+    ).map((product) =>
+      withReturnPolicy(
+        product,
+        storeMap[String(product.storeId)]?.serviceScope ||
+          (stores?.serviceMode === "global_only" ? "global" : "city"),
+      ),
     );
 
     return res.status(200).json({
@@ -531,6 +537,15 @@ exports.forwebgetProduct = async (req, res) => {
           mrp: variant.mrp ?? 0,
         }));
       }
+
+      finalProd.returnProduct = resolveReturnPolicy(
+        product.returnProduct,
+        finalProd.storeId
+          ? storeMap[String(finalProd.storeId)]?.serviceScope || "city"
+          : allowedStores.every((store) => store.serviceScope === "global")
+            ? "global"
+            : "city",
+      );
 
       enriched.push(finalProd);
     }
@@ -869,6 +884,12 @@ exports.forwebgetFeatureProduct = async (req, res) => {
     const filteredProducts = filterProductsByRequestedType(
       enrichedFeatureProducts,
       req,
+    ).map((product) =>
+      withReturnPolicy(
+        product,
+        storeMap[String(product.storeId)]?.serviceScope ||
+          (stores?.serviceMode === "global_only" ? "global" : "city"),
+      ),
     );
 
     return res.status(200).json({
@@ -1127,6 +1148,12 @@ exports.forwebsearchProduct = async (req, res) => {
     const filteredProducts = filterProductsByRequestedType(
       visibleProducts,
       req,
+    ).map((product) =>
+      withReturnPolicy(
+        product,
+        storeMap[String(product.storeId)]?.serviceScope ||
+          (stores?.serviceMode === "global_only" ? "global" : "city"),
+      ),
     );
 
     return res.status(200).json({
@@ -1168,6 +1195,9 @@ exports.forwebgetRelatedProducts = async (req, res) => {
       ? stores.matchedStores
       : [];
     const allowedStoreIds = allowedStores.map((s) => s._id.toString());
+    const relatedStoreMap = Object.fromEntries(
+      allowedStores.map((store) => [String(store._id), store]),
+    );
 
     // --- Get stock only for those stores
     const stockDocs = await Stock.find({
@@ -1190,6 +1220,7 @@ exports.forwebgetRelatedProducts = async (req, res) => {
           quantity: item.quantity || 0,
           price: item.price ?? null,
           mrp: item.mrp ?? null,
+          storeId: doc.storeId,
         };
       }
     }
@@ -1252,6 +1283,7 @@ exports.forwebgetRelatedProducts = async (req, res) => {
           relProduct.inventory.push({
             variantId: variant._id,
             quantity: stockEntry?.quantity || 0,
+            storeId: stockEntry?.storeId || null,
           });
         }
       }
@@ -1268,7 +1300,19 @@ exports.forwebgetRelatedProducts = async (req, res) => {
     const filteredRelatedProducts = filterProductsByRequestedType(
       visibleRelatedProducts,
       req,
-    );
+    ).map((product) => {
+      const servingStoreId = product.inventory?.find(
+        (item) => Number(item.quantity) > 0 && item.storeId,
+      )?.storeId;
+      const servingStore = servingStoreId
+        ? relatedStoreMap[String(servingStoreId)]
+        : null;
+      return withReturnPolicy(
+        product,
+        servingStore?.serviceScope ||
+          (stores?.serviceMode === "global_only" ? "global" : "city"),
+      );
+    });
 
     return res.status(200).json({
       message: "Related Product",
@@ -1758,9 +1802,6 @@ exports.getAllSellerProducts = async (req, res) => {
       a.productName.trim().localeCompare(b.productName.trim()),
     );
 
-    // ✅ Return label is decided by the seller store, NOT by the value saved on the product:
-    //    global store → "10 Days Return", zone / local ("city") store → "No Return"
-    //    (isGlobalSeller is read at the top of this function)
     const productsWithStock = await Promise.all(
       sellerProducts.map(async (prod) => {
         // Find all stock entries for this product
@@ -1836,12 +1877,10 @@ exports.getAllSellerProducts = async (req, res) => {
           status: productStockEntries.some((s) => s.status) ?? false,
           storeId: seller._id,
           storeName: seller.storeName,
-          returnProduct: isGlobalSeller
-            ? {
-                ...(prod.returnProduct || {}),
-                title: `${RETURN_WINDOW_DAYS} Days Return`,
-              }
-            : { title: "No Return" },
+          returnProduct: resolveReturnPolicy(
+            prod.returnProduct,
+            isGlobalSeller ? "global" : "city",
+          ),
         };
       }),
     );
@@ -2338,6 +2377,15 @@ exports.forwebGetSingleProduct = async (req, res) => {
         };
       }),
     };
+
+    enrichedProduct.returnProduct = resolveReturnPolicy(
+      product.returnProduct,
+      bestOption
+        ? storeMap[String(bestOption.storeId)]?.serviceScope || "city"
+        : matchedStores.every((store) => store.serviceScope === "global")
+          ? "global"
+          : "city",
+    );
 
     // ✅ Final response
     return res.status(200).json({

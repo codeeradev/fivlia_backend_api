@@ -49,6 +49,7 @@ const {
 } = require("../utils/storeOffer");
 
 const { resolveSellerDeliveryPricing } = require("../utils/sellerDelivery");
+const { withReturnPolicy } = require("../utils/returnPolicy");
 
 const getRequestedTypeFilter = (req) => {
   const requestedTypeId = resolveRequestedTypeId(req);
@@ -1083,7 +1084,7 @@ exports.recommedProduct = async (req, res) => {
     const filteredRecommendedProducts = filterProductsByRequestedType(
       withStorePrice,
       req,
-    );
+    ).map((product) => withReturnPolicy(product, seller.serviceScope || "city"));
 
     return res.status(200).json({
       message: "Recommended products fetched successfully",

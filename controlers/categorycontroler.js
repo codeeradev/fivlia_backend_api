@@ -25,7 +25,7 @@ const { buildOfferPreviewText } = require("../utils/storeOffer");
 const {
   resolveGlobalOnlyScope,resolveUser,
 } = require("../utils/locationCategories");
-const { RETURN_WINDOW_DAYS } = require("../utils/returnPolicy");
+const { resolveReturnPolicy } = require("../utils/returnPolicy");
 
 // Optimized scope + brand-list helpers (cached, no N+1) - see utils/brandScope.js
 const { determineStoreScope, getBrandList } = require("../utils/brandScope");
@@ -1251,20 +1251,13 @@ exports.getBrand = async (req, res) => {
         });
       }
 
-      // ✅ Return label is decided by the store, NOT by the value saved on the product:
-      //    global store product → "10 Days Return"
-      //    zone / local store product → "No Return"
       finalProducts.forEach((product) => {
-        const isGlobalProduct =
-          storeScope.scopeType === "global" ||
-          storeScopeMap[String(product.storeId)] === "global";
-
-        product.returnProduct = isGlobalProduct
-          ? {
-              ...(product.returnProduct || {}),
-              title: `${RETURN_WINDOW_DAYS} Days Return`,
-            }
-          : { title: "No Return" };
+        const productScope =
+          storeScopeMap[String(product.storeId)] || storeScope.scopeType;
+        product.returnProduct = resolveReturnPolicy(
+          product.returnProduct,
+          productScope,
+        );
       });
 
       return res.json({

@@ -17,6 +17,10 @@ const orderSchema = new mongoose.Schema(
         commision: Number,
         image: String,
         gst: String,
+        returnProduct: {
+          title: String,
+          image: String,
+        },
         typeId: { type: mongoose.Schema.Types.ObjectId, ref: "type" },
         typeName: String,
         foodTypeId: { type: mongoose.Schema.Types.ObjectId, ref: "FoodType" },
@@ -114,6 +118,10 @@ const orderSchema = new mongoose.Schema(
             image: String,
             price: Number,
             quantity: Number,
+            returnProduct: {
+              title: String,
+              image: String,
+            },
           },
         ],
         // ---- set by admin / store while processing the return ----
@@ -158,6 +166,10 @@ const TempOrderSchema = new mongoose.Schema(
         commision: Number,
         image: String,
         gst: String,
+        returnProduct: {
+          title: String,
+          image: String,
+        },
         typeId: { type: mongoose.Schema.Types.ObjectId, ref: "type" },
         typeName: String,
         foodTypeId: { type: mongoose.Schema.Types.ObjectId, ref: "FoodType" },

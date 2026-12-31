@@ -17,6 +17,7 @@ const {
   RETURN_IMAGES_REQUIRED,
   itemKey,
   remainingQtyMap,
+  getReturnItemEligibility,
   getReturnEligibility,
 } = require("../utils/returnPolicy");
 
@@ -101,6 +102,13 @@ exports.requestReturn = async (req, res) => {
         if (!orderItem) {
           return reject(400, "An item in the request is not part of this order");
         }
+        const itemEligibility = getReturnItemEligibility(order, orderItem);
+        if (!itemEligibility.canRequestReturn) {
+          return reject(400, itemEligibility.reason, {
+            itemReturnInfo: itemEligibility,
+            returnInfo: eligibility,
+          });
+        }
         const realKey = itemKey(orderItem.productId, orderItem.varientId);
         if (seen.has(realKey)) {
           return reject(400, "Same item sent twice");
@@ -124,12 +132,14 @@ exports.requestReturn = async (req, res) => {
         if (done.has(k)) continue;
         done.add(k);
         const left = remaining.get(k) || 0;
-        if (left > 0) wanted.push({ orderItem: it, qty: left });
+        if (left > 0 && getReturnItemEligibility(order, it, new Date(), left).canRequestReturn) {
+          wanted.push({ orderItem: it, qty: left });
+        }
       }
     }
 
     if (!wanted.length) {
-      return reject(400, "Nothing to return");
+      return reject(400, "No items are eligible for return", { returnInfo: eligibility });
     }
 
     const returnRequest = {
@@ -147,6 +157,7 @@ exports.requestReturn = async (req, res) => {
         image: orderItem.image,
         price: orderItem.price,
         quantity: qty,
+        returnProduct: orderItem.returnProduct,
       })),
     };
 
