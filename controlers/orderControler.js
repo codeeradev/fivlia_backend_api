@@ -79,6 +79,7 @@ const {
   getReturnEligibility,
   getReturnDisplayStatus,
   resolveReturnPolicy,
+  resolveProductReturnPolicyForProduct,
 } = require("../utils/returnPolicy");
 const {
   isGlobalStore,
@@ -609,7 +610,7 @@ exports.placeOrder = async (req, res) => {
         typeName,
         foodTypeId: product.foodTypeId,
         isVeg: product.isVeg,
-        returnProduct: resolveReturnPolicy(product.returnProduct, orderScope),
+        returnProduct: resolveProductReturnPolicyForProduct(product),
         offerId: item.offerId || null,
         offerTitle: item.offerTitle || null,
         offerType: item.offerType || null,
@@ -652,7 +653,7 @@ exports.placeOrder = async (req, res) => {
               : freeCategory?.typeId?.name,
           foodTypeId: freeProduct.foodTypeId,
           isVeg: freeProduct.isVeg,
-          returnProduct: resolveReturnPolicy(freeProduct.returnProduct, orderScope),
+          returnProduct: resolveProductReturnPolicyForProduct(freeProduct),
           offerId: offerContext.freeProductItem.offerId || null,
           offerTitle: offerContext.freeProductItem.offerTitle || null,
           offerType: offerContext.freeProductItem.offerType || "free_product",
