@@ -4,6 +4,7 @@ const {
   RETURN_POLICY,
   parseReturnPolicyInput,
   resolveReturnPolicy,
+  resolveProductReturnPolicy,
   withReturnPolicy,
   getReturnItemEligibility,
   getReturnEligibility,
@@ -27,9 +28,34 @@ test("keeps explicit product policy for both local and global products", () => {
   }
 });
 
-test("legacy products without a saved policy keep the old scope fallback", () => {
+test("order compatibility resolver keeps the legacy scope fallback", () => {
   assert.equal(resolveReturnPolicy(null, "global").title, RETURN_POLICY.TEN_DAY_RETURN);
   assert.equal(resolveReturnPolicy(null, "city").title, RETURN_POLICY.NO_RETURN);
+});
+
+test("product APIs default missing or invalid saved policies to No Return in every scope", () => {
+  for (const serviceScope of ["city", "global"]) {
+    assert.equal(
+      withReturnPolicy({ productName: "Missing policy" }, serviceScope)
+        .returnProduct.title,
+      RETURN_POLICY.NO_RETURN,
+    );
+    assert.equal(
+      resolveProductReturnPolicy({ _id: "policy-id", title: "unknown" }).title,
+      RETURN_POLICY.NO_RETURN,
+    );
+  }
+});
+
+test("product APIs preserve explicitly saved 10-day policies", () => {
+  const product = withReturnPolicy({
+    returnProduct: { _id: "policy-id", title: RETURN_POLICY.TEN_DAY_RETURN },
+  });
+
+  assert.deepEqual(product.returnProduct, {
+    _id: "policy-id",
+    title: RETURN_POLICY.TEN_DAY_RETURN,
+  });
 });
 
 test("3-day and 10-day policies are checked from delivery time for local orders", () => {

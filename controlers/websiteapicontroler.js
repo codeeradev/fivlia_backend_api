@@ -46,7 +46,10 @@ const {
 } = require("../utils/storeOffer");
 const { Order, TempOrder } = require("../modals/order");
 const foodTypeModel = require("../modals/foodType");
-const { resolveReturnPolicy, withReturnPolicy } = require("../utils/returnPolicy");
+const {
+  resolveProductReturnPolicy,
+  withReturnPolicy,
+} = require("../utils/returnPolicy");
 
 exports.forwebbestselling = async (req, res) => {
   try {
@@ -538,14 +541,7 @@ exports.forwebgetProduct = async (req, res) => {
         }));
       }
 
-      finalProd.returnProduct = resolveReturnPolicy(
-        product.returnProduct,
-        finalProd.storeId
-          ? storeMap[String(finalProd.storeId)]?.serviceScope || "city"
-          : allowedStores.every((store) => store.serviceScope === "global")
-            ? "global"
-            : "city",
-      );
+      finalProd.returnProduct = resolveProductReturnPolicy(product.returnProduct);
 
       enriched.push(finalProd);
     }
@@ -1877,10 +1873,7 @@ exports.getAllSellerProducts = async (req, res) => {
           status: productStockEntries.some((s) => s.status) ?? false,
           storeId: seller._id,
           storeName: seller.storeName,
-          returnProduct: resolveReturnPolicy(
-            prod.returnProduct,
-            isGlobalSeller ? "global" : "city",
-          ),
+          returnProduct: resolveProductReturnPolicy(prod.returnProduct),
         };
       }),
     );
@@ -2378,14 +2371,7 @@ exports.forwebGetSingleProduct = async (req, res) => {
       }),
     };
 
-    enrichedProduct.returnProduct = resolveReturnPolicy(
-      product.returnProduct,
-      bestOption
-        ? storeMap[String(bestOption.storeId)]?.serviceScope || "city"
-        : matchedStores.every((store) => store.serviceScope === "global")
-          ? "global"
-          : "city",
-    );
+    enrichedProduct.returnProduct = resolveProductReturnPolicy(product.returnProduct);
 
     // ✅ Final response
     return res.status(200).json({

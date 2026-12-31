@@ -25,7 +25,7 @@ const { buildOfferPreviewText } = require("../utils/storeOffer");
 const {
   resolveGlobalOnlyScope,resolveUser,
 } = require("../utils/locationCategories");
-const { resolveReturnPolicy } = require("../utils/returnPolicy");
+const { resolveProductReturnPolicy } = require("../utils/returnPolicy");
 
 // Optimized scope + brand-list helpers (cached, no N+1) - see utils/brandScope.js
 const { determineStoreScope, getBrandList } = require("../utils/brandScope");
@@ -1252,12 +1252,7 @@ exports.getBrand = async (req, res) => {
       }
 
       finalProducts.forEach((product) => {
-        const productScope =
-          storeScopeMap[String(product.storeId)] || storeScope.scopeType;
-        product.returnProduct = resolveReturnPolicy(
-          product.returnProduct,
-          productScope,
-        );
+        product.returnProduct = resolveProductReturnPolicy(product.returnProduct);
       });
 
       return res.json({

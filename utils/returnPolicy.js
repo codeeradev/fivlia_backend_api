@@ -7,8 +7,8 @@ const RETURN_POLICY = Object.freeze({
 
 const RETURN_POLICY_TITLES = Object.freeze(Object.values(RETURN_POLICY));
 
-// Existing products and orders without a saved policy retain the behavior
-// they had before product-level policies were introduced.
+// Older order snapshots without a saved policy retain their legacy return
+// window. Product API responses use resolveProductReturnPolicy below instead.
 const LEGACY_GLOBAL_RETURN_WINDOW_DAYS = 10;
 const RETURN_MAX_IMAGES = 5;
 const RETURN_IMAGE_MAX_MB = 5;
@@ -81,14 +81,31 @@ const resolveReturnPolicy = (returnProduct, serviceScope = "city") => {
   };
 };
 
-const withReturnPolicy = (product, serviceScope = "city") => {
+// Product APIs must report the policy saved on the product. A missing or
+// malformed legacy value should not become a 10-day return just because the
+// selected store is global. New products default to No Return in Admin, so use
+// the same safe default for older records that have no valid saved title.
+const resolveProductReturnPolicy = (returnProduct) => {
+  const saved =
+    returnProduct && typeof returnProduct === "object" && !Array.isArray(returnProduct)
+      ? returnProduct
+      : {};
+  const title = normalizeReturnPolicyTitle(returnProduct);
+
+  return {
+    ...saved,
+    title: title || RETURN_POLICY.NO_RETURN,
+  };
+};
+
+const withReturnPolicy = (product) => {
   if (!product || typeof product !== "object" || Array.isArray(product)) {
     return product;
   }
 
   return {
     ...product,
-    returnProduct: resolveReturnPolicy(product.returnProduct, serviceScope),
+    returnProduct: resolveProductReturnPolicy(product.returnProduct),
   };
 };
 
@@ -305,6 +322,7 @@ module.exports = {
   normalizeReturnPolicyTitle,
   parseReturnPolicyInput,
   resolveReturnPolicy,
+  resolveProductReturnPolicy,
   withReturnPolicy,
   getReturnWindowDays,
   getReturnItemEligibility,

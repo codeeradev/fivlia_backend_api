@@ -38,7 +38,7 @@ const {
   RETURN_POLICY,
   normalizeReturnPolicyTitle,
   parseReturnPolicyInput,
-  resolveReturnPolicy,
+  resolveProductReturnPolicy,
 } = require("../utils/returnPolicy");
 const {
   isInStock,
@@ -742,10 +742,7 @@ exports.getProduct = async (req, res) => {
       };
 
       const servingStore = best ? storeMapById[String(best.storeId)] : null;
-      finalProduct.returnProduct = resolveReturnPolicy(
-        product.returnProduct,
-        servingStore?.serviceScope || (stores?.hasLocalStores ? "city" : "global"),
-      );
+      finalProduct.returnProduct = resolveProductReturnPolicy(product.returnProduct);
 
       // ✅ Build inventory (zero if no variantOptions matched)
       finalProduct.inventory = product.variants.map((variant) => {
@@ -1054,10 +1051,7 @@ exports.bestSelling = async (req, res) => {
         storeName: bestVariant.storeName,
       };
 
-      enrichedProduct.returnProduct = resolveReturnPolicy(
-        product.returnProduct,
-        storeMap[String(bestVariant.storeId)]?.serviceScope || "city",
-      );
+      enrichedProduct.returnProduct = resolveProductReturnPolicy(product.returnProduct);
 
       // Inventory mapping
       enrichedProduct.inventory = product.variants.map((variant) => {
@@ -1361,10 +1355,7 @@ exports.searchProduct = async (req, res) => {
         product.storeName = {};
       }
 
-      product.returnProduct = resolveReturnPolicy(
-        product.returnProduct,
-        bestStore?.serviceScope || (stores?.serviceMode === "global_only" ? "global" : "city"),
-      );
+      product.returnProduct = resolveProductReturnPolicy(product.returnProduct);
     }
 
     const sellerIds = sellers.map((s) => s._id);
@@ -1947,10 +1938,7 @@ exports.getFeatureProduct = async (req, res) => {
           inCart: { status: false, qty: 0, variantIds: [] },
         };
 
-        enrichedProduct.returnProduct = resolveReturnPolicy(
-          product.returnProduct,
-          storeMap[String(bestVariant.storeId)]?.serviceScope || "city",
-        );
+        enrichedProduct.returnProduct = resolveProductReturnPolicy(product.returnProduct);
 
         // ✅ Override variant prices
         product.variants.forEach((variant) => {
@@ -2928,11 +2916,7 @@ exports.getRelatedProducts = async (req, res) => {
       if (!hasStock) {
         relProduct.soldBy = {};
       }
-      relProduct.returnProduct = resolveReturnPolicy(
-        relProduct.returnProduct,
-        relStore?.serviceScope ||
-          (relatedScopeById.get(String(relProduct._id)) === "global" ? "global" : "city"),
-      );
+      relProduct.returnProduct = resolveProductReturnPolicy(relProduct.returnProduct);
     }
 
     // Zone first, decided PER TYPE (see getProduct).
@@ -3327,10 +3311,7 @@ exports.checkSimilarProduct = async (req, res) => {
         }
       });
 
-      finalProduct.returnProduct = resolveReturnPolicy(
-        product.returnProduct,
-        store.serviceScope || "city",
-      );
+      finalProduct.returnProduct = resolveProductReturnPolicy(product.returnProduct);
 
       finalProducts.push(finalProduct);
     }
@@ -3456,14 +3437,7 @@ exports.getSingleProduct = async (req, res) => {
       }),
     };
 
-    enrichedProduct.returnProduct = resolveReturnPolicy(
-      product.returnProduct,
-      bestOption
-        ? storeMap[String(bestOption.storeId)]?.serviceScope || "city"
-        : matchedStores.every((store) => store.serviceScope === "global")
-          ? "global"
-          : "city",
-    );
+    enrichedProduct.returnProduct = resolveProductReturnPolicy(product.returnProduct);
 
     // ✅ Step 8: Cart status
     const cart = await Cart.findOne({ userId, productId: product._id }).lean();
