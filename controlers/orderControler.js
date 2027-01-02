@@ -7,6 +7,8 @@ const {
   createCashfreeOrder,
   fetchCashfreeOrder,
   fetchCashfreePayments,
+  hasUnresolvedCashfreePayment,
+  terminateCashfreeOrder,
   getCashfreeCredentials,
   isCashfreeOrderPaid,
   normalizeCashfreePhone,
@@ -900,7 +902,21 @@ exports.placeOrder = async (req, res) => {
             }
             return res.status(503).json({ message: "An earlier payment was received but order confirmation is pending. Please contact support." });
           }
-          if (String(previousCashfreeOrder?.order_status || "").toUpperCase() === "ACTIVE") {
+          const previousCashfreeStatus = String(previousCashfreeOrder?.order_status || "").toUpperCase();
+          if (previousCashfreeStatus === "TERMINATION_REQUESTED") {
+            return res.status(409).json({
+              message: "Cashfree is still closing the earlier payment for this cart. Check its status before paying again.",
+            });
+          }
+          if (previousCashfreeStatus === "EXPIRED") {
+            const previousAttempts = await fetchCashfreePayments(previousCredentials, previousPayment.cashfreeOrderId);
+            if (hasUnresolvedCashfreePayment(previousAttempts)) {
+              return res.status(409).json({
+                message: "An earlier Cashfree payment for this cart is still being resolved. Check its status before paying again.",
+              });
+            }
+          }
+          if (previousCashfreeStatus === "ACTIVE") {
             const previousPayments = await fetchCashfreePayments(
               previousCredentials,
               previousPayment.cashfreeOrderId,
@@ -1287,6 +1303,76 @@ exports.cashfreeWebhook = async (req, res) => {
   }
 };
 
+exports.cancelCashfreePayment = async (req, res) => {
+  const { tempOrderId, cashfreeOrderId } = req.body || {};
+  if (!/^[0-9a-f]{24}$/i.test(String(tempOrderId || "")) ||
+      cashfreeOrderId !== `fivlia_${tempOrderId}`) {
+    return res.status(400).json({ message: "A valid Cashfree order is required." });
+  }
+
+  try {
+    const tempOrder = await TempOrder.findById(tempOrderId);
+    if (!tempOrder || tempOrder.paymentGateway !== "cashfree" ||
+        tempOrder.cashfreeOrderId !== cashfreeOrderId) {
+      return res.status(404).json({ message: "Cashfree order not found." });
+    }
+    if (!req.user || String(tempOrder.userId) !== String(req.user._id)) {
+      return res.status(403).json({ message: "This payment does not belong to your account." });
+    }
+    if (await Order.findOne({ cashfreeOrderId })) {
+      return res.status(409).json({ cancelled: false, gatewayStatus: "PAID", message: "This order has already been placed. Check its payment status." });
+    }
+
+    const settings = await SettingAdmin.findOne().lean();
+    const credentials = getCashfreeCredentials(settings?.PaymentGateways, tempOrder.paymentGatewayMode);
+    let gatewayOrder = await fetchCashfreeOrder(credentials, cashfreeOrderId);
+    const gatewayAmount = Number(gatewayOrder?.order_amount);
+    const expectedAmount = Number(tempOrder.totalPrice);
+    if (gatewayOrder?.order_id !== cashfreeOrderId ||
+        gatewayOrder?.order_currency !== "INR" ||
+        !Number.isFinite(gatewayAmount) || !Number.isFinite(expectedAmount) ||
+        Math.abs(gatewayAmount - expectedAmount) > 0.01) {
+      return res.status(502).json({ cancelled: false, message: "Cashfree order details do not match. Cancellation was not sent." });
+    }
+
+    let gatewayStatus = String(gatewayOrder.order_status || "").toUpperCase();
+    if (gatewayStatus === "PAID") {
+      return res.status(409).json({ cancelled: false, gatewayStatus, message: "Cashfree has already received this payment. Check its status." });
+    }
+
+    const attempts = await fetchCashfreePayments(credentials, cashfreeOrderId);
+    if (!Array.isArray(attempts)) throw new Error("Cashfree payment attempts were unavailable.");
+    if (attempts.some((attempt) => String(attempt?.payment_status || "").toUpperCase() === "SUCCESS")) {
+      return res.status(409).json({ cancelled: false, gatewayStatus: "PAID", message: "A successful payment attempt exists. Check its status." });
+    }
+
+    if (gatewayStatus === "ACTIVE") {
+      await terminateCashfreeOrder(credentials, cashfreeOrderId);
+      gatewayOrder = await fetchCashfreeOrder(credentials, cashfreeOrderId);
+      gatewayStatus = String(gatewayOrder?.order_status || "").toUpperCase();
+    }
+
+    if (gatewayStatus === "TERMINATED" ||
+        (gatewayStatus === "EXPIRED" && !hasUnresolvedCashfreePayment(attempts))) {
+      await TempOrder.updateOne(
+        { _id: tempOrderId, paymentStatus: { $ne: "Successful" } },
+        { $set: { cashfreeStatus: gatewayStatus, paymentStatus: "Failed" } },
+      );
+      return res.status(200).json({ cancelled: true, gatewayStatus, message: "Cashfree checkout is closed. You can start a new order." });
+    }
+    if (gatewayStatus === "PAID") {
+      return res.status(409).json({ cancelled: false, gatewayStatus, message: "Cashfree has received this payment. Check its status." });
+    }
+    if (["TERMINATION_REQUESTED", "ACTIVE", "EXPIRED"].includes(gatewayStatus)) {
+      return res.status(202).json({ cancelled: false, cancellationPending: true, gatewayStatus, message: "Cashfree is still resolving a payment attempt. Check the status before placing another order." });
+    }
+    return res.status(502).json({ cancelled: false, gatewayStatus, message: "Cashfree did not confirm cancellation. Check the status again." });
+  } catch (error) {
+    console.error("Cashfree cancellation error:", error.message || error);
+    return res.status(502).json({ cancelled: false, message: "Cashfree cancellation is temporarily unavailable. Check payment status before retrying." });
+  }
+};
+
 exports.verifyPayment = async (req, res) => {
   try {
     const { tempOrderId, paymentStatus, transactionId, cashfreeOrderId } = req.body;
@@ -1329,9 +1415,22 @@ exports.verifyPayment = async (req, res) => {
     }
 
     const normalizedCashfreeStatus = String(paymentResult.status || "").toUpperCase();
+    let expiredPaymentUnresolved = false;
+    if (tempOrder.paymentGateway === "cashfree" && normalizedCashfreeStatus === "EXPIRED") {
+      try {
+        const settings = await SettingAdmin.findOne().lean();
+        const credentials = getCashfreeCredentials(settings?.PaymentGateways, tempOrder.paymentGatewayMode);
+        expiredPaymentUnresolved = hasUnresolvedCashfreePayment(
+          await fetchCashfreePayments(credentials, tempOrder.cashfreeOrderId),
+        );
+      } catch (attemptError) {
+        expiredPaymentUnresolved = true;
+        console.warn("Cashfree expired order attempts unavailable:", attemptError.message);
+      }
+    }
     const cashfreePaymentStatus = paymentResult.success
       ? "Successful"
-      : ["FAILED", "EXPIRED", "TERMINATED", "CANCELLED"].includes(normalizedCashfreeStatus)
+      : ["FAILED", "EXPIRED", "TERMINATED", "CANCELLED"].includes(normalizedCashfreeStatus) && !expiredPaymentUnresolved
         ? "Failed"
         : "Verification Pending";
 

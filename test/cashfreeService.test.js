@@ -9,6 +9,7 @@ const {
   CASHFREE_API_VERSION,
   buildCashfreeOrderPayload,
   canRetryCashfreeOrder,
+  hasUnresolvedCashfreePayment,
   getCashfreeBaseUrl,
   getCashfreeCredentials,
   isCashfreeOrderPaid,
@@ -131,7 +132,7 @@ const tempOrder = {
   paymentGatewayMode: "test",
 };
 
-async function verifyCashfreeOrder(providerOrder, existingOrder = null) {
+async function verifyCashfreeOrder(providerOrder, existingOrder = null, attempts = []) {
   const updates = [];
   let created = 0;
   const modules = {
@@ -141,6 +142,7 @@ async function verifyCashfreeOrder(providerOrder, existingOrder = null) {
       ...cashfreeService,
       getCashfreeCredentials: () => ({ mode: "test" }),
       fetchCashfreeOrder: async () => providerOrder,
+      fetchCashfreePayments: async () => attempts,
     },
     "../modals/order": {
       TempOrder: {
@@ -180,6 +182,17 @@ test("Cashfree does not place an order before PAID confirmation", async () => {
   assert.equal(result.response.code, 200);
   assert.equal(result.response.body.paymentStatus, "Verification Pending");
   assert.equal(result.created, 0);
+});
+
+test("an expired Cashfree order stays pending while its payment attempt is unresolved", async () => {
+  const expiredOrder = { order_id: tempOrder.cashfreeOrderId, order_status: "EXPIRED", order_amount: 125.5, order_currency: "INR" };
+  const pending = await verifyCashfreeOrder(expiredOrder, null, [{ payment_status: "PENDING" }]);
+  const dropped = await verifyCashfreeOrder(expiredOrder, null, [{ payment_status: "USER_DROPPED" }]);
+  assert.equal(hasUnresolvedCashfreePayment([{ payment_status: "PENDING" }]), true);
+  assert.equal(pending.response.body.paymentStatus, "Verification Pending");
+  assert.equal(pending.created, 0);
+  assert.equal(dropped.response.body.paymentStatus, "Failed");
+  assert.equal(dropped.created, 0);
 });
 
 test("Cashfree rejects a PAID response for a different order", async () => {

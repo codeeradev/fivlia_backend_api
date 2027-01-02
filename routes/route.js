@@ -212,6 +212,7 @@ const {
   editDriver,
   razorpayWebhook,
   cashfreeWebhook,
+  cancelCashfreePayment,
   verifyPayment,
   getOrderDetails,
   deliveryStatus,
@@ -381,6 +382,7 @@ router.post("/razorpay-webhook", razorpayWebhook);
 router.post("/cashfree-webhook", cashfreeWebhook);
 router.post("/verifyPayment", verifyPayment);
 router.post("/website/verify-payment", verifyToken, verifyPayment);
+router.post("/website/cancel-cashfree-payment", verifyToken, cancelCashfreePayment);
 router.get("/admin/cashfree/connection", attachStaffRole, checkPermission("APP_SETTINGS_VIEW"), cashfreeGateway.checkConnection);
 router.get("/admin/cashfree/payments", attachStaffRole, checkPermission("FINANCE_VIEW"), cashfreeEasySplit.listAdminCashfreePayments);
 router.post("/admin/cashfree/orders/:orderId/refunds", attachStaffRole, checkPermission("FINANCE_MANAGE"), cashfreeEasySplit.createCashfreeOrderRefund);

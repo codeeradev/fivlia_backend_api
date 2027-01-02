@@ -79,6 +79,18 @@ const fetchCashfreeOrder = async (credentials, orderId) => {
   return response.data;
 };
 
+const terminateCashfreeOrder = async (credentials, orderId) => {
+  const response = await axios.patch(
+    `${getCashfreeBaseUrl(credentials.mode)}/orders/${encodeURIComponent(orderId)}`,
+    { order_status: "TERMINATED" },
+    {
+      headers: getCashfreeHeaders(credentials, stableIdempotencyKey(`terminate-cashfree-order:${orderId}`)),
+      timeout: 20000,
+    },
+  );
+  return response.data;
+};
+
 const fetchCashfreePayments = async (credentials, orderId) => {
   const response = await axios.get(
     `${getCashfreeBaseUrl(credentials.mode)}/orders/${encodeURIComponent(orderId)}/payments`,
@@ -90,6 +102,12 @@ const fetchCashfreePayments = async (credentials, orderId) => {
 const canRetryCashfreeOrder = (payments) =>
   Array.isArray(payments) && payments.length > 0 && payments.every((payment) =>
     ["FAILED", "USER_DROPPED", "VOID", "CANCELLED"].includes(
+      String(payment?.payment_status || "").toUpperCase(),
+    ));
+
+const hasUnresolvedCashfreePayment = (payments) =>
+  !Array.isArray(payments) || payments.some((payment) =>
+    !["FAILED", "USER_DROPPED", "VOID", "CANCELLED"].includes(
       String(payment?.payment_status || "").toUpperCase(),
     ));
 
@@ -200,6 +218,7 @@ module.exports = {
   CASHFREE_API_VERSION,
   buildCashfreeOrderPayload,
   canRetryCashfreeOrder,
+  hasUnresolvedCashfreePayment,
   createCashfreeOnDemandTransfer,
   createCashfreeRefund,
   createCashfreeOrder,
@@ -207,6 +226,7 @@ module.exports = {
   fetchCashfreeSplitDetails,
   fetchCashfreeOrder,
   fetchCashfreePayments,
+  terminateCashfreeOrder,
   fetchCashfreeVendor,
   fetchCashfreeVendorReconciliation,
   getCashfreeBaseUrl,
