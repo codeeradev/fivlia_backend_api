@@ -10,20 +10,18 @@ async function createRazorpayOrder(
   currency = "INR",
   receipt = null,
   notes = {},
+  mode,
 ) {
   try {
     const settings = await SettingAdmin.findOne({}, "PaymentGateways").lean();
-    if (
-      !settings ||
-      !settings.PaymentGateways ||
-      !settings.PaymentGateways.RazorPayKey.live ||
-      !settings.PaymentGateways.RazorPayKey.secretKey
-    ) {
+    const config = settings?.PaymentGateways?.RazorPayKey;
+    const key = (mode || config?.activeMode) === "test" ? config?.test : config?.live;
+    if (!key || !config?.secretKey) {
       throw new Error("Razorpay keys not found in settings");
     }
     const razorpay = new Razorpay({
-      key_id: settings.PaymentGateways.RazorPayKey.live,
-      key_secret: settings.PaymentGateways.RazorPayKey.secretKey,
+      key_id: key,
+      key_secret: config.secretKey,
     });
     const options = {
       amount: Math.round(amount * 100),
@@ -39,12 +37,17 @@ async function createRazorpayOrder(
   }
 }
 
-async function verifyRazorpayPayment(transactionId, razorpayOrderId) {
+async function verifyRazorpayPayment(transactionId, razorpayOrderId, mode) {
   const settings = await SettingAdmin.findOne({}, "PaymentGateways").lean();
+  const config = settings?.PaymentGateways?.RazorPayKey;
+  const key = (mode || config?.activeMode) === "test" ? config?.test : config?.live;
+  if (!key || !config?.secretKey) {
+    return { success: false, status: "credentials_missing" };
+  }
 
   const razorpay = new Razorpay({
-    key_id: settings.PaymentGateways.RazorPayKey.live,
-    key_secret: settings.PaymentGateways.RazorPayKey.secretKey,
+    key_id: key,
+    key_secret: config.secretKey,
   });
 
   try {

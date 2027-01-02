@@ -510,11 +510,12 @@ exports.createCashfreeOrderRefund = async (req, res) => {
   let refundRecord;
   let order;
   try {
-    const { settings, credentials } = await getSettingsAndCredentials();
     order = await Order.findOne({ ...orderLookup(req.params.orderId), paymentGateway: "cashfree" });
     if (!order?.cashfreeOrderId || order.paymentStatus !== "Successful") {
       return res.status(409).json({ status: false, message: "Only successful Cashfree payments can be refunded." });
     }
+    const settings = await SettingAdmin.findOne().lean();
+    const credentials = getCashfreeCredentials(settings?.PaymentGateways, order.paymentGatewayMode);
     const requestKey = String(req.body.idempotencyKey || "");
     if (!/^[A-Za-z0-9_-]{8,100}$/.test(requestKey)) {
       return res.status(400).json({ status: false, message: "Provide a stable idempotencyKey for the refund request." });

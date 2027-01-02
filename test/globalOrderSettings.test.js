@@ -22,6 +22,7 @@ async function save(body) {
   const ctx = {
     exports: {},
     console,
+    process: { env: {} },
     require(name) {
       if (name === "../utils/globalDelivery") return delivery;
       if (name === "../utils/shippingPlatforms") return platforms;

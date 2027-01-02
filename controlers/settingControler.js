@@ -14,15 +14,19 @@ const { validateShippingPlatforms } = require("../utils/shippingPlatforms");
 const sanitizeCashfreeSettings = (settings) => {
   if (!settings) return settings;
   const value = typeof settings.toObject === "function" ? settings.toObject() : { ...settings };
-  const paymentGateways = value.PaymentGateways;
-  if (!paymentGateways?.Cashfree) return value;
+  const paymentGateways = value.PaymentGateways || {};
 
-  const cashfree = { ...paymentGateways.Cashfree };
+  const cashfree = { ...(paymentGateways.Cashfree || {}) };
   for (const mode of ["test", "live"]) {
     const modeSettings = cashfree[mode] || {};
+    const configuredEnvironment = String(process.env.CASHFREE_ENV || "").toLowerCase();
+    const environmentMatchesMode = mode === "test"
+      ? ["sandbox", "test"].includes(configuredEnvironment)
+      : ["production", "prod", "live"].includes(configuredEnvironment);
     cashfree[mode] = {
       ...modeSettings,
-      clientSecretConfigured: Boolean(modeSettings.clientSecret),
+      clientId: modeSettings.clientId || (environmentMatchesMode ? process.env.CASHFREE_APP_ID : "") || "",
+      clientSecretConfigured: Boolean(modeSettings.clientSecret || (environmentMatchesMode && process.env.CASHFREE_SECRET_KEY)),
     };
     delete cashfree[mode].clientSecret;
   }
@@ -150,7 +154,7 @@ exports.adminSetting = async (req, res) => {
     const incomingCashfree = updateFields.PaymentGateways?.Cashfree;
     if (incomingCashfree) {
       const existingCashfree = currentSettings?.PaymentGateways?.Cashfree || {};
-      const mergedCashfree = { ...existingCashfree, ...incomingCashfree };
+      const mergedCashfree = { ...existingCashfree, ...incomingCashfree, easySplitEnabled: false };
       for (const mode of ["test", "live"]) {
         const incomingMode = incomingCashfree[mode] || {};
         const existingMode = existingCashfree[mode] || {};

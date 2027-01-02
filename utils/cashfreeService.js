@@ -39,6 +39,29 @@ const getCashfreeHeaders = (credentials, idempotencyKey) => ({
   Accept: "application/json",
 });
 
+const buildCashfreeOrderPayload = ({ orderId, amount, customerId, customerName, customerPhone, customerEmail, returnUrl, notifyUrl, orderNote }) => {
+  const orderAmount = Number(Number(amount).toFixed(2));
+  if (!Number.isFinite(orderAmount) || orderAmount < 1) {
+    throw new Error("Cashfree order amount must be at least ₹1.");
+  }
+  return {
+    order_id: orderId,
+    order_amount: orderAmount,
+    order_currency: "INR",
+    customer_details: {
+      customer_id: String(customerId),
+      customer_name: customerName,
+      customer_phone: customerPhone,
+      ...(customerEmail ? { customer_email: customerEmail } : {}),
+    },
+    order_meta: {
+      return_url: returnUrl,
+      ...(notifyUrl ? { notify_url: notifyUrl } : {}),
+    },
+    order_note: orderNote,
+  };
+};
+
 const createCashfreeOrder = async (credentials, orderPayload, idempotencyKey) => {
   const response = await axios.post(
     `${getCashfreeBaseUrl(credentials.mode)}/orders`,
@@ -55,6 +78,20 @@ const fetchCashfreeOrder = async (credentials, orderId) => {
   );
   return response.data;
 };
+
+const fetchCashfreePayments = async (credentials, orderId) => {
+  const response = await axios.get(
+    `${getCashfreeBaseUrl(credentials.mode)}/orders/${encodeURIComponent(orderId)}/payments`,
+    { headers: getCashfreeHeaders(credentials), timeout: 15000 },
+  );
+  return response.data;
+};
+
+const canRetryCashfreeOrder = (payments) =>
+  Array.isArray(payments) && payments.length > 0 && payments.every((payment) =>
+    ["FAILED", "USER_DROPPED", "VOID", "CANCELLED"].includes(
+      String(payment?.payment_status || "").toUpperCase(),
+    ));
 
 const createCashfreeVendor = async (credentials, vendorPayload, idempotencyKey) => {
   const response = await axios.post(
@@ -125,7 +162,7 @@ const stableIdempotencyKey = (value) => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 
-const isCashfreeOrderPaid = (order, expectedAmount) => {
+const isCashfreeOrderPaid = (order, expectedAmount, expectedOrderId) => {
   const paidAmount = Number(order?.order_amount);
   const amountMatches =
     Number.isFinite(paidAmount) &&
@@ -133,6 +170,7 @@ const isCashfreeOrderPaid = (order, expectedAmount) => {
 
   return (
     String(order?.order_status || "").toUpperCase() === "PAID" &&
+    (!expectedOrderId || order?.order_id === expectedOrderId) &&
     String(order?.order_currency || "").toUpperCase() === "INR" &&
     amountMatches
   );
@@ -153,18 +191,22 @@ const verifyCashfreeWebhookSignature = ({ rawBody, timestamp, signature, secret 
 
 const normalizeCashfreePhone = (value) => {
   const digits = String(value || "").replace(/\D/g, "");
-  if (digits.length < 10) return "";
-  return digits.length > 10 ? `+${digits}` : digits;
+  if (digits.length === 10) return digits;
+  if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
+  return "";
 };
 
 module.exports = {
   CASHFREE_API_VERSION,
+  buildCashfreeOrderPayload,
+  canRetryCashfreeOrder,
   createCashfreeOnDemandTransfer,
   createCashfreeRefund,
   createCashfreeOrder,
   createCashfreeVendor,
   fetchCashfreeSplitDetails,
   fetchCashfreeOrder,
+  fetchCashfreePayments,
   fetchCashfreeVendor,
   fetchCashfreeVendorReconciliation,
   getCashfreeBaseUrl,

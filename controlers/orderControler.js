@@ -2,15 +2,17 @@ const { getLocalPlatformFee, roundPlatformFeeAmount } = require("../utils/platfo
 const { roundMoney, calculatePayableTotal } = require("../utils/money");
 const { getSettingsForGlobalDelivery } = require("../utils/globalDeliverySettings");
 const {
+  buildCashfreeOrderPayload,
+  canRetryCashfreeOrder,
   createCashfreeOrder,
   fetchCashfreeOrder,
+  fetchCashfreePayments,
   getCashfreeCredentials,
   isCashfreeOrderPaid,
   normalizeCashfreePhone,
   stableIdempotencyKey,
   verifyCashfreeWebhookSignature,
 } = require("../utils/cashfreeService");
-const { calculateCashfreeVendorShare, minorToMajor } = require("../utils/cashfreeEasySplit");
 const CashfreeWebhookEvent = require("../modals/cashfreeWebhookEvent");
 const CashfreeRefund = require("../modals/cashfreeRefund");
 const {
@@ -299,7 +301,6 @@ exports.placeOrder = async (req, res) => {
       businessType: 1,
       typeId: 1,
       sellFood: 1,
-      cashfreeEasySplit: 1,
     }).lean();
     // The namespaced global storefront is authoritative for website orders;
     // regular app orders use the store's configured service scope.
@@ -345,6 +346,16 @@ exports.placeOrder = async (req, res) => {
     }
 
     const userId = cartItems[0].userId;
+    if (req.user && (
+      cartItems.length !== cartIds.length ||
+      String(userId) !== String(req.user._id) ||
+      String(address.userId) !== String(req.user._id) ||
+      cartItems.some((item) =>
+        String(item.userId) !== String(req.user._id) ||
+        String(item.storeId) !== String(storeId))
+    )) {
+      return res.status(403).json({ message: "Cart or address does not belong to this customer and store." });
+    }
 
     for (const item of cartItems) {
       const hasStock = await stock.exists({
@@ -829,53 +840,87 @@ exports.placeOrder = async (req, res) => {
         order: orderResponse,
       });
     } else {
-      const cashfreeConfig = chargesData?.PaymentGateways?.Cashfree;
-      const useCashfree =
-        req.isWebsiteGlobalOrder === true &&
-        paymentMode !== true &&
-        chargesData?.PaymentGatewayStatus === true &&
-        cashfreeConfig?.status === true;
-      const cashfreeMode = cashfreeConfig?.activeMode === "test" ? "test" : "live";
+      const paymentGateways = chargesData?.PaymentGateways || {};
+      const cashfreeConfig = paymentGateways.Cashfree || {};
+      const useCashfree = req.isWebsiteGlobalOrder === true &&
+        chargesData?.PaymentGatewayStatus === true && cashfreeConfig.status === true;
+      if (paymentGateways.PhonePe?.status === true && !useCashfree) {
+        return res.status(409).json({ message: "PhonePe checkout is not configured. Please select a supported payment gateway." });
+      }
+      if (req.isWebsiteGlobalOrder === true && cashfreeConfig.status === true && !useCashfree) {
+        return res.status(409).json({ message: "Payment gateway is disabled. Please contact support." });
+      }
+      if (useCashfree && totalPrice < 1) {
+        return res.status(400).json({ message: "Cashfree online payment requires an order total of at least ₹1." });
+      }
+      const cashfreeMode = cashfreeConfig.activeMode === "live" ? "live" : "test";
+      const razorpayMode = paymentGateways.RazorPayKey?.activeMode === "test" ? "test" : "live";
       const taxSettingValue = String(chargesData?.foodSellerTaxPercent ?? "5").replace(/%$/, "");
       const taxSettingNumber = Number(taxSettingValue);
       const foodSellerTaxPercent = Number.isFinite(taxSettingNumber) ? taxSettingNumber : 5;
-      let cashfreeEasySplit = null;
+      let cashfreeCredentials;
+      let cashfreeCustomer;
+      let cashfreeCustomerPhone;
+      if (useCashfree) {
+        cashfreeCredentials = getCashfreeCredentials(paymentGateways, cashfreeMode);
+        cashfreeCustomer = await User.findById(userId).lean();
+        cashfreeCustomerPhone = normalizeCashfreePhone(address.mobileNumber || cashfreeCustomer?.mobileNumber);
+        if (!cashfreeCustomerPhone) {
+          return res.status(400).json({
+            message: "A valid customer mobile number is required for Cashfree checkout.",
+          });
+        }
 
-      if (useCashfree && cashfreeConfig?.easySplitEnabled === true) {
-        const vendorId = storeScopeDoc?.cashfreeEasySplit?.vendorId;
-        const vendorStatus = String(storeScopeDoc?.cashfreeEasySplit?.status || "").toUpperCase();
-        if (!vendorId || vendorStatus !== "ACTIVE") {
-          return res.status(409).json({
-            errorType: "cashfree_vendor_unavailable",
-            message: "This store is not active for Cashfree Easy Split. Complete vendor onboarding before accepting online payment.",
-          });
+        // An unresolved checkout for this cart must be settled before another
+        // Cashfree order can be opened for the same purchase.
+        const previousPayment = await TempOrder.findOne({
+          userId,
+          storeId,
+          paymentGateway: "cashfree",
+          cashfreeOrderId: { $exists: true, $ne: "" },
+          cartIds: { $all: cartIds, $size: cartIds.length },
+        }).sort({ createdAt: -1 });
+        if (previousPayment) {
+          const previousCredentials = getCashfreeCredentials(
+            chargesData.PaymentGateways,
+            previousPayment.paymentGatewayMode,
+          );
+          const previousCashfreeOrder = await fetchCashfreeOrder(
+            previousCredentials,
+            previousPayment.cashfreeOrderId,
+          );
+          if (isCashfreeOrderPaid(previousCashfreeOrder, previousPayment.totalPrice, previousPayment.cashfreeOrderId)) {
+            let verification;
+            await exports.verifyPayment(
+              { body: { tempOrderId: previousPayment._id, cashfreeOrderId: previousPayment.cashfreeOrderId }, user: req.user },
+              { status: (statusCode) => ({ json: (data) => { verification = { statusCode, data }; } }) },
+            );
+            if (verification?.data?.status === true) {
+              return res.status(200).json({ ...verification.data, paymentGateway: "cashfree" });
+            }
+            return res.status(503).json({ message: "An earlier payment was received but order confirmation is pending. Please contact support." });
+          }
+          if (String(previousCashfreeOrder?.order_status || "").toUpperCase() === "ACTIVE") {
+            const previousPayments = await fetchCashfreePayments(
+              previousCredentials,
+              previousPayment.cashfreeOrderId,
+            );
+            const previousSessionId = previousPayment.cashfreePaymentSessionId || previousCashfreeOrder.payment_session_id;
+            if (previousSessionId && canRetryCashfreeOrder(previousPayments)) {
+              return res.status(200).json({
+                message: "Retry payment on the existing Cashfree order.",
+                paymentGateway: "cashfree",
+                cashfreeMode: previousPayment.paymentGatewayMode,
+                tempOrderId: previousPayment._id,
+                cashfreeOrderId: previousPayment.cashfreeOrderId,
+                paymentSessionId: previousSessionId,
+              });
+            }
+            return res.status(409).json({
+              message: "An earlier Cashfree checkout for this cart is still active. Check its payment status before paying again.",
+            });
+          }
         }
-        const allocation = calculateCashfreeVendorShare({
-          order: { items: orderItems, totalPrice, sellerSponsoredDeliveryPayout },
-          store: storeScopeDoc,
-          foodSellerTaxPercent,
-        });
-        if (allocation.vendorAmountMinor <= 0) {
-          return res.status(409).json({
-            errorType: "cashfree_vendor_share_invalid",
-            message: "This order has no positive vendor amount to split. Please review the item commission and delivery offer settings.",
-          });
-        }
-        cashfreeEasySplit = {
-          enabled: true,
-          vendorId,
-          vendorStatus,
-          vendorAmountMinor: allocation.vendorAmountMinor,
-          platformAmountMinor: allocation.platformAmountMinor,
-          itemTotalMinor: allocation.itemTotalMinor,
-          commissionMinor: allocation.commissionMinor,
-          foodTaxMinor: allocation.foodTaxMinor,
-          sellerSponsoredDeliveryMinor: allocation.sponsoredDeliveryMinor,
-          payableMinor: allocation.payableMinor,
-          status: "ORDER_SPLIT_REQUESTED",
-          requestedAt: new Date(),
-          providerSyncStatus: "PENDING",
-        };
       }
 
       const tempOrder = await TempOrder.create({
@@ -902,68 +947,49 @@ exports.placeOrder = async (req, res) => {
         offerSummary,
         ready_in_min,
         foodSellerTaxPercent,
-        ...(cashfreeEasySplit ? { cashfreeEasySplit } : {}),
         paymentGateway: useCashfree ? "cashfree" : "razorpay",
-        ...(useCashfree ? { paymentGatewayMode: cashfreeMode } : {}),
+        paymentGatewayMode: useCashfree ? cashfreeMode : razorpayMode,
       });
 
       if (useCashfree) {
-        const credentials = getCashfreeCredentials(
-          chargesData.PaymentGateways,
-          cashfreeMode,
-        );
-        const customer = await User.findById(userId).lean();
-        const customerPhone = normalizeCashfreePhone(
-          address.mobileNumber || customer?.mobileNumber,
-        );
-        if (!customerPhone) {
-          return res.status(400).json({
-            message: "A valid customer mobile number is required for Cashfree checkout.",
-          });
-        }
-
         const origin = String(req.headers?.origin || "").replace(/\/$/, "");
         const isLocalWebsite = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+        let allowedWebsiteOrigin = "";
+        try {
+          const parsedOrigin = new URL(origin);
+          if (isLocalWebsite || (
+            parsedOrigin.protocol === "https:" &&
+            /^(www\.)?fivlia\.(com|co\.in)$/i.test(parsedOrigin.hostname)
+          )) {
+            allowedWebsiteOrigin = parsedOrigin.origin;
+          }
+        } catch { /* No valid browser origin was supplied. */ }
         const websiteUrl = String(
           process.env.FIVLIA_WEBSITE_URL ||
             process.env.WEBSITE_URL ||
-            (isLocalWebsite ? origin : "https://fivlia.com"),
+            allowedWebsiteOrigin ||
+            "https://fivlia.com",
         ).replace(/\/$/, "");
         const orderId = `fivlia_${tempOrder._id}`;
         const returnUrl = `${websiteUrl}/OrderCheckout?tempOrderId=${encodeURIComponent(String(tempOrder._id))}&cashfreeOrderId=${encodeURIComponent(orderId)}`;
-        const createOrderPayload = {
-          order_id: orderId,
-          order_amount: Number(Number(totalPrice).toFixed(2)),
-          order_currency: "INR",
-          customer_details: {
-            customer_id: String(userId),
-            customer_name: address.fullName || customer?.name || "Fivlia Customer",
-            customer_phone: customerPhone,
-            ...(customer?.email ? { customer_email: customer.email } : {}),
-          },
-          order_meta: {
-            return_url: returnUrl,
-            ...(process.env.CASHFREE_WEBHOOK_URL
-              ? { notify_url: process.env.CASHFREE_WEBHOOK_URL }
-              : {}),
-          },
-          order_note: `Fivlia order ${nextOrderId}`,
-          ...(cashfreeEasySplit ? {
-            // Cashfree's Create Order contract documents VendorSplit objects as
-            // { amount, vendor }; the merchant retains the undistributed balance.
-            order_splits: [{
-              amount: minorToMajor(cashfreeEasySplit.vendorAmountMinor),
-              vendor: cashfreeEasySplit.vendorId,
-            }],
-          } : {}),
-        };
+        const createOrderPayload = buildCashfreeOrderPayload({
+          orderId,
+          amount: totalPrice,
+          customerId: userId,
+          customerName: address.fullName || cashfreeCustomer?.name || "Fivlia Customer",
+          customerPhone: cashfreeCustomerPhone,
+          customerEmail: cashfreeCustomer?.email,
+          returnUrl,
+          notifyUrl: process.env.CASHFREE_WEBHOOK_URL,
+          orderNote: `Fivlia order ${nextOrderId}`,
+        });
         const cashfreeResponse = await createCashfreeOrder(
-          credentials,
+          cashfreeCredentials,
           createOrderPayload,
           stableIdempotencyKey(`cashfree-order:${tempOrder._id}`),
         );
 
-        if (!cashfreeResponse?.order_id || !cashfreeResponse?.payment_session_id) {
+        if (cashfreeResponse?.order_id !== orderId || !cashfreeResponse?.payment_session_id) {
           throw new Error("Cashfree did not return a payment session.");
         }
 
@@ -971,6 +997,7 @@ exports.placeOrder = async (req, res) => {
           tempOrder._id,
           {
             cashfreeOrderId: cashfreeResponse.order_id,
+            cashfreePaymentSessionId: cashfreeResponse.payment_session_id,
             paymentGatewayOrderId: cashfreeResponse.order_id,
             cashfreeStatus: cashfreeResponse.order_status || "ACTIVE",
           },
@@ -999,15 +1026,14 @@ exports.placeOrder = async (req, res) => {
         "INR",
         `receipt_${tempOrder._id}`,
         { orderId: nextOrderId },
+        razorpayMode,
       );
-
-      await TempOrder.findByIdAndUpdate(tempOrder._id, {
-        razorpayOrderId: payResponse.id,
-      });
-
+      if (!payResponse?.id) throw new Error("Razorpay did not return an order ID.");
+      await TempOrder.findByIdAndUpdate(tempOrder._id, { razorpayOrderId: payResponse.id });
       const tempOrderResponse = serializeOrderAmounts(tempOrder);
       return res.status(200).json({
         message: "Proceed to payment",
+        paymentGateway: "razorpay",
         tempOrderId: tempOrder._id,
         subtotal: itemsTotal,
         deliveryPincode: isGlobalOrder ? address.pincode : null,
@@ -1020,10 +1046,18 @@ exports.placeOrder = async (req, res) => {
       });
     }
   } catch (error) {
-    console.error("Order error:", error);
-    return res
-      .status(500)
-      .json({ message: "Server error", error: error.message });
+    console.error("Order error:", {
+      message: error.message,
+      providerStatus: error.response?.status,
+    });
+    if (error.response?.status) {
+      return res.status(502).json({
+        message: error.response.status === 401
+          ? "Payment provider rejected the configured credentials. Please contact support."
+          : "Payment provider could not start payment. Please try again.",
+      });
+    }
+    return res.status(500).json({ message: "Unable to place order. Please try again." });
   }
 };
 
@@ -1146,9 +1180,16 @@ exports.cashfreeWebhook = async (req, res) => {
 
     const cashfreeOrderId = body?.data?.order?.order_id || body?.data?.order_id || body?.order_id;
     const refundId = body?.data?.refund?.refund_id || body?.data?.refund_details?.refund_id;
-    const tempOrder = cashfreeOrderId
+    let tempOrder = cashfreeOrderId
       ? await TempOrder.findOne({ cashfreeOrderId, paymentGateway: "cashfree" })
       : null;
+    if (!tempOrder && /^fivlia_[0-9a-f]{24}$/i.test(String(cashfreeOrderId || ""))) {
+      const candidate = await TempOrder.findById(String(cashfreeOrderId).slice(7));
+      if (candidate?.paymentGateway === "cashfree" &&
+          (!candidate.cashfreeOrderId || candidate.cashfreeOrderId === cashfreeOrderId)) {
+        tempOrder = candidate;
+      }
+    }
     let order = cashfreeOrderId
       ? await Order.findOne({ cashfreeOrderId, paymentGateway: "cashfree" })
       : null;
@@ -1171,6 +1212,12 @@ exports.cashfreeWebhook = async (req, res) => {
     });
     if (!signatureIsValid) {
       return res.status(400).json({ success: false, message: "Invalid Cashfree webhook signature." });
+    }
+    if (tempOrder && !tempOrder.cashfreeOrderId) {
+      tempOrder = await TempOrder.findByIdAndUpdate(tempOrder._id, {
+        cashfreeOrderId,
+        paymentGatewayOrderId: cashfreeOrderId,
+      }, { new: true });
     }
 
     const eventKey = cashfreeWebhookEventKey(req.headers["x-webhook-timestamp"], rawBody);
@@ -1198,6 +1245,7 @@ exports.cashfreeWebhook = async (req, res) => {
     }
 
     let processed = false;
+    let verificationResult;
     if (tempOrder) {
       await exports.verifyPayment(
         {
@@ -1210,15 +1258,19 @@ exports.cashfreeWebhook = async (req, res) => {
         },
         {
           status: (statusCode) => ({
-            json: () => {
-              processed = statusCode < 500;
+            json: (data) => {
+              verificationResult = { statusCode, data };
             },
           }),
         },
       );
     }
     const refundProcessed = await applyCashfreeRefundWebhook(body);
-    processed = processed || refundProcessed || Boolean(order);
+    const eventType = String(body?.type || "").toUpperCase();
+    if (eventType === "PAYMENT_SUCCESS_WEBHOOK" && !order && verificationResult?.data?.status !== true) {
+      throw new Error("Cashfree success notification is awaiting confirmed order status.");
+    }
+    processed = verificationResult?.data?.status === true || refundProcessed || Boolean(order) || eventType.startsWith("PAYMENT_");
     eventRecord.processingStatus = processed ? "PROCESSED" : "IGNORED";
     eventRecord.processedAt = new Date();
     await eventRecord.save();
@@ -1244,6 +1296,9 @@ exports.verifyPayment = async (req, res) => {
     const tempOrder = await TempOrder.findById(tempOrderId);
     if (!tempOrder)
       return res.status(404).json({ message: "Temp order not found" });
+    if (req.user && String(tempOrder.userId) !== String(req.user._id)) {
+      return res.status(403).json({ message: "This payment does not belong to your account." });
+    }
 
     let paymentResult;
     let verifiedTransactionId = transactionId;
@@ -1257,7 +1312,7 @@ exports.verifyPayment = async (req, res) => {
         tempOrder.paymentGatewayMode,
       );
       const cashfreeOrder = await fetchCashfreeOrder(credentials, tempOrder.cashfreeOrderId);
-      const paid = isCashfreeOrderPaid(cashfreeOrder, tempOrder.totalPrice);
+      const paid = isCashfreeOrderPaid(cashfreeOrder, tempOrder.totalPrice, tempOrder.cashfreeOrderId);
       paymentResult = {
         success: paid,
         status: cashfreeOrder?.order_status || "UNKNOWN",
@@ -1268,6 +1323,7 @@ exports.verifyPayment = async (req, res) => {
       paymentResult = await verifyRazorpayPayment(
         transactionId,
         tempOrder.razorpayOrderId,
+        tempOrder.paymentGatewayMode,
       );
       verifiedTransactionId = transactionId || paymentResult?.raw?.id || "";
     }
@@ -1302,9 +1358,29 @@ exports.verifyPayment = async (req, res) => {
     );
     // ❌ cancel ONLY on real failure
     if (!paymentResult.success) {
+      let retryable = false;
+      if (req.user && tempOrder.paymentGateway === "cashfree" && normalizedCashfreeStatus === "ACTIVE" && tempOrder.cashfreePaymentSessionId) {
+        try {
+          const settings = await SettingAdmin.findOne().lean();
+          const credentials = getCashfreeCredentials(settings?.PaymentGateways, tempOrder.paymentGatewayMode);
+          const attempts = await fetchCashfreePayments(credentials, tempOrder.cashfreeOrderId);
+          retryable = canRetryCashfreeOrder(attempts);
+        } catch (attemptError) {
+          console.warn("Cashfree payment attempts unavailable:", attemptError.message);
+        }
+      }
       return res.status(200).json({
         status: false,
-        message: "Payment verification pending.",
+        paymentStatus: cashfreePaymentStatus,
+        gatewayStatus: paymentResult.status,
+        ...(retryable ? {
+          retryable: true,
+          paymentSessionId: tempOrder.cashfreePaymentSessionId,
+          cashfreeMode: tempOrder.paymentGatewayMode,
+        } : {}),
+        message: cashfreePaymentStatus === "Failed"
+          ? "Payment was not completed."
+          : "Payment verification pending.",
       });
     }
 

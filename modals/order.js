@@ -196,6 +196,7 @@ const TempOrderSchema = new mongoose.Schema(
     cashfreeOrderId: String,
     cashfreeStatus: String,
     cashfreePaymentId: String,
+    cashfreePaymentSessionId: String,
     cashfreeEasySplit: { type: mongoose.Schema.Types.Mixed, default: null },
     cashfreeRefundReservedMinor: { type: Number, default: 0 },
     cashfreeRefundVendorReservedMinor: { type: Number, default: 0 },

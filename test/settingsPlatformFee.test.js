@@ -10,6 +10,7 @@ async function run({ userId = { id: 'user-1' }, missingUser = false } = {}) {
   const ctx = {
     exports: {},
     console,
+    process: { env: {} },
     require(name) {
       if (name === '../utils/platformFee') return fee;
       if (name === '../modals/setting') {
